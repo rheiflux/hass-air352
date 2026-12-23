@@ -171,9 +171,10 @@ class H300RealHomeAssistantContractTests(unittest.IsolatedAsyncioTestCase):
             },
             api=SimpleNamespace(set_device_properties=AsyncMock()),
             async_set_updated_data=Mock(),
+            async_add_listener=Mock(),
         )
         self.hass = SimpleNamespace(data={DOMAIN: {"entry-1": self.coordinator}})
-        self.entry = SimpleNamespace(entry_id="entry-1")
+        self.entry = SimpleNamespace(entry_id="entry-1", async_on_unload=Mock())
 
     async def _setup(self, platform) -> list:
         entities = []

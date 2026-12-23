@@ -23,7 +23,8 @@ from homeassistant.helpers import frame
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from custom_components.air352 import async_setup_entry
+from custom_components.air352 import async_setup_entry, sensor, switch
+from custom_components.air352.const import DOMAIN, H300_PRODUCT_KEY
 from custom_components.air352.api import (
     Air352ApiClient,
     Air352ApiError,
@@ -75,6 +76,74 @@ async def runtime(tmp_path):
 
 async def start_coordinator(coordinator):
     await coordinator.async_config_entry_first_refresh()
+
+
+async def setup_h300(runtime, properties):
+    """Load the platforms against the actual coordinator, with a fake cloud."""
+    hass, entry, api, coordinator = runtime
+    api.get_device_list.return_value = [
+        {"iotId": "unit", "categoryKey": "humidifier", "productKey": H300_PRODUCT_KEY}
+    ]
+    api.get_device_properties.return_value = properties
+    api.set_device_properties = AsyncMock()
+    await start_coordinator(coordinator)
+    hass.data[DOMAIN] = {entry.entry_id: coordinator}
+    sensors, switches = [], []
+    await sensor.async_setup_entry(hass, entry, sensors.extend)
+    await switch.async_setup_entry(hass, entry, switches.extend)
+    return sensors, switches
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial", [{}, {"PM25": 12}])
+async def test_h300_discovers_late_properties_once_after_rest_and_push(runtime, initial):
+    _, _, api, coordinator = runtime
+    sensors, switches = await setup_h300(runtime, initial)
+    assert len(sensors) == len(initial)
+    assert not switches
+    api.get_device_properties.return_value = {
+        "PM25": 10, "PowerSwitch": 0, "unrelated": 0
+    }
+    await coordinator.async_refresh()
+    await coordinator.async_refresh()
+    assert [e.entity_description.key for e in sensors] == ["PM25"]
+    assert [e.entity_description.key for e in switches] == ["PowerSwitch"]
+    for value in (1, 0):
+        await coordinator._async_handle_mobile_message(
+            "thing/properties",
+            {"params": {"iotId": "unit", "items": {
+                "surplusWater": 50, "illumination": value, "unknown": 1,
+            }}},
+        )
+    assert [e.entity_description.key for e in sensors] == ["PM25", "surplusWater"]
+    assert [e.entity_description.key for e in switches] == ["PowerSwitch", "illumination"]
+    assert not switches[-1].entity_registry_enabled_default
+    assert switches[-1].is_on is False
+    api.set_device_properties.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_h300_late_properties_respect_product_and_unload(runtime):
+    hass, entry, api, coordinator = runtime
+    api.get_device_list.return_value = [
+        {"iotId": "one", "categoryKey": "humidifier"},
+        {"iotId": "two", "categoryKey": "humidifier", "productKey": "other"},
+    ]
+    api.get_device_info.return_value = {"productKey": H300_PRODUCT_KEY}
+    api.get_device_properties.return_value = {}
+    await start_coordinator(coordinator)
+    hass.data[DOMAIN] = {entry.entry_id: coordinator}
+    switches, unload = [], []
+    with patch.object(entry, "async_on_unload", side_effect=unload.append):
+        await switch.async_setup_entry(hass, entry, switches.extend)
+    api.get_device_properties.return_value = {"AirDryingSwitch": 1}
+    await coordinator.async_refresh()
+    assert [s.unique_id for s in switches] == ["one_AirDryingSwitch"]
+    assert len(unload) == 1
+    unload[0]()
+    api.get_device_properties.return_value = {"NegativegroupSwitch": 1}
+    await coordinator.async_refresh()
+    assert len(switches) == 1
 
 
 @pytest.mark.asyncio

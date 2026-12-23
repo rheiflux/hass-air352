@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -26,9 +27,11 @@ from .const import (
     DEVICE_TYPE_AIR,
     DEVICE_TYPE_PURIFIER,
     DEVICE_TYPE_HUMIDIFIER,
+    H300_PRODUCT_KEY,
     normalize_device_category,
 )
 from .coordinator import Air352Coordinator
+from .entity import async_watch_missing_properties
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -344,14 +347,22 @@ async def async_setup_entry(
 ) -> None:
     coordinator: Air352Coordinator = hass.data[DOMAIN][entry.entry_id]
     entities = []
+    pending = {}
     for device in coordinator.devices:
         category = normalize_device_category(device.get("categoryKey"))
         iot_id = device["iotId"]
         props = coordinator.data.get(iot_id, {}) if coordinator.data else {}
+        info = coordinator.device_infos.get(iot_id, {})
+        product_key = device.get("productKey") or info.get("productKey")
         for desc in SENSOR_DESCRIPTIONS:
-            if category in desc.category_keys and desc.key in props:
+            if category not in desc.category_keys:
+                continue
+            if desc.key in props:
                 entities.append(Air352Sensor(coordinator, device, desc))
+            elif category == DEVICE_TYPE_HUMIDIFIER and product_key == H300_PRODUCT_KEY:
+                pending[iot_id, desc.key] = partial(Air352Sensor, coordinator, device, desc)
     async_add_entities(entities)
+    async_watch_missing_properties(coordinator, entry, async_add_entities, pending)
 
 
 class Air352Sensor(CoordinatorEntity[Air352Coordinator], SensorEntity):

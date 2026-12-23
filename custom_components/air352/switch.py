@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
@@ -23,7 +24,7 @@ from .const import (
     normalize_device_category,
 )
 from .coordinator import Air352Coordinator
-from .entity import async_set_device_properties
+from .entity import async_set_device_properties, async_watch_missing_properties
 
 
 def _reported_setting(props: dict[str, Any], key: str) -> int | None:
@@ -157,6 +158,7 @@ async def async_setup_entry(
 ) -> None:
     coordinator: Air352Coordinator = hass.data[DOMAIN][entry.entry_id]
     entities = []
+    pending = {}
     for device in coordinator.devices:
         category = normalize_device_category(device.get("categoryKey"))
         iot_id = device["iotId"]
@@ -174,7 +176,10 @@ async def async_setup_entry(
                 continue
             if desc.key in props:
                 entities.append(Air352Switch(coordinator, device, desc))
+            elif category == DEVICE_TYPE_HUMIDIFIER and product_key == H300_PRODUCT_KEY:
+                pending[iot_id, desc.key] = partial(Air352Switch, coordinator, device, desc)
     async_add_entities(entities)
+    async_watch_missing_properties(coordinator, entry, async_add_entities, pending)
 
 
 class Air352Switch(CoordinatorEntity[Air352Coordinator], SwitchEntity):

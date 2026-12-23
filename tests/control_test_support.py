@@ -310,11 +310,15 @@ class FakeCoordinator:
         }
         self.api = types.SimpleNamespace(set_device_properties=AsyncMock())
         self.async_set_updated_data = Mock()
+        self.async_add_listener = Mock()
         self.last_update_success = True
 
 
 class FakeEntry:
     entry_id = "entry-1"
+
+    def async_on_unload(self, callback):
+        pass
 
 
 class FakeHass:
