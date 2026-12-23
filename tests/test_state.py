@@ -22,6 +22,72 @@ class PropertyStateTests(unittest.TestCase):
             }
         }
 
+    def test_failed_device_needs_a_non_stale_report_to_recover(self) -> None:
+        self.state.mark_unavailable("iot-1")
+        self.assertNotIn("iot-1", self.state.snapshot())
+        self.assertFalse(self.state.merge_device("iot-1", {}, source="rest"))
+        self.assertFalse(self.state.merge_device(
+            "iot-1", {"PM25": {"value": 7, "time": 999}}, source="push"
+        ))
+        self.assertNotIn("iot-1", self.state.snapshot())
+        self.assertTrue(self.state.merge_device(
+            "iot-1", {"PM25": {"value": 12, "time": 1_000}}, source="rest"
+        ))
+        self.assertEqual(self.state.snapshot()["iot-1"]["PM25"]["value"], 12)
+
+    def test_missing_fields_expire_on_the_next_update_of_the_same_device(self):
+        self.state.begin_command(
+            "iot-1", {"PowerSwitch": 0, "WindSpeed": 4}, now_ms=5_000, monotonic_now=10
+        )
+        self.state.merge_device("iot-1", {}, source="rest", monotonic_now=24)
+        self.state.merge_device("iot-2", {}, source="rest", monotonic_now=26)
+        self.assertEqual(self.state.data["iot-1"]["PowerSwitch"]["value"], 0)
+        self.assertTrue(
+            self.state.merge_device("iot-1", {}, source="rest", monotonic_now=26)
+        )
+        self.assertEqual(
+            self.state.data["iot-1"]["PowerSwitch"], {"value": 1, "time": 1_000}
+        )
+        self.assertNotIn("WindSpeed", self.state.data["iot-1"])
+        self.assertFalse(self.state._pending)
+
+    def test_expiry_preserves_confirmed_half_of_gear_command(self):
+        self.state.data["iot-1"].update(WorkMode={"value": 1}, WindSpeed={"value": 1})
+        self.state.begin_command(
+            "iot-1", {"WorkMode": 4, "WindSpeed": 3}, now_ms=5_000, monotonic_now=10
+        )
+        self.state.merge_device(
+            "iot-1", {"WorkMode": {"value": 4, "time": 5_100}},
+            source="push", monotonic_now=11,
+        )
+        self.state.merge_device("iot-1", {"PM25": 15}, source="push", monotonic_now=26)
+        self.assertEqual(self.state.data["iot-1"]["WorkMode"]["value"], 4)
+        self.assertEqual(self.state.data["iot-1"]["WindSpeed"]["value"], 1)
+
+    def test_expired_command_cannot_accept_older_than_confirmed_baseline(self):
+        self.state.begin_command(
+            "iot-1", {"PowerSwitch": 0}, now_ms=5_000, monotonic_now=10
+        )
+        self.state.merge_device(
+            "iot-1", {"PowerSwitch": {"value": 0, "time": 900}},
+            source="rest", monotonic_now=26,
+        )
+        self.assertEqual(
+            self.state.data["iot-1"]["PowerSwitch"], {"value": 1, "time": 1_000}
+        )
+
+    def test_matching_report_with_clock_skew_recovers_device(self):
+        self.state.begin_command(
+            "iot-1", {"PowerSwitch": 0}, now_ms=5_000, monotonic_now=10
+        )
+        self.state.mark_unavailable("iot-1")
+        self.assertTrue(self.state.merge_device(
+            "iot-1", {"PowerSwitch": {"value": 0, "time": 4_900}},
+            source="push", monotonic_now=11,
+        ))
+        self.assertEqual(self.state.snapshot()["iot-1"]["PowerSwitch"]["time"], 4_900)
+        self.assertFalse(self.state._pending)
+
     def test_stale_poll_cannot_undo_optimistic_command(self) -> None:
         self.state.begin_command(
             "iot-1",

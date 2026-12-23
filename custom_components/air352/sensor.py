@@ -400,4 +400,5 @@ class Air352Sensor(CoordinatorEntity[Air352Coordinator], SensorEntity):
 
     @property
     def available(self) -> bool:
-        return self._iot_id in (self.coordinator.data or {})
+        props = (self.coordinator.data or {}).get(self._iot_id, {})
+        return super().available and self.entity_description.key in props

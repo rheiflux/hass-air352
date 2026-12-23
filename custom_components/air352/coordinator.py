@@ -97,7 +97,7 @@ class Air352Coordinator(DataUpdateCoordinator):
         self.async_set_updated_data(self._property_state.snapshot())
         try:
             await self.api.set_device_properties(iot_id, values)
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             self._property_state.rollback_command(token)
             self.async_set_updated_data(self._property_state.snapshot())
             raise
@@ -150,7 +150,7 @@ class Air352Coordinator(DataUpdateCoordinator):
                 raise ConfigEntryAuthFailed(str(result)) from result
             if isinstance(result, Exception):
                 _LOGGER.debug("Failed to get properties for %s: %s", iot_id, result)
-                self._property_state.data.setdefault(iot_id, {})
+                self._property_state.mark_unavailable(iot_id)
             else:
                 self._property_state.merge_device(
                     iot_id,

@@ -207,7 +207,13 @@ class Air352Switch(CoordinatorEntity[Air352Coordinator], SwitchEntity):
         if prop is None:
             return None
         val = prop.get("value") if isinstance(prop, dict) else prop
-        return bool(val)
+        if isinstance(val, str):
+            val = val.strip()
+        if val in (0, "0"):
+            return False
+        if val in (1, "1"):
+            return True
+        return None
 
     async def _async_build_command_payload(
         self, target: int

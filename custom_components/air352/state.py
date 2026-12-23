@@ -33,6 +33,11 @@ class PropertyState:
     def __init__(self) -> None:
         self.data: dict[str, dict[str, Any]] = {}
         self._pending: dict[tuple[str, str], PendingProperty] = {}
+        self._unavailable: set[str] = set()
+
+    def mark_unavailable(self, iot_id: str) -> None:
+        """Hide cached readings after a failed poll without losing timestamps."""
+        self._unavailable.add(iot_id)
 
     def begin_command(
         self,
@@ -132,6 +137,18 @@ class PropertyState:
         properties = self.data.setdefault(iot_id, {})
         changed = False
 
+        # A partial update can omit a command field indefinitely. Expire each
+        # pending field separately before comparing incoming device timestamps.
+        for (device, key), command in list(self._pending.items()):
+            if device != iot_id or now < command.expires_at:
+                continue
+            del self._pending[device, key]
+            if command.previous is _MISSING:
+                properties.pop(key, None)
+            else:
+                properties[key] = deepcopy(command.previous)
+            changed = True
+
         for key, raw_property in incoming.items():
             incoming_property = (
                 dict(raw_property)
@@ -142,9 +159,7 @@ class PropertyState:
             incoming_time = _property_time(incoming_property)
             pending_key = (iot_id, key)
             pending = self._pending.get(pending_key)
-            expired_pending = pending is not None and now >= pending.expires_at
-
-            if pending is not None and not expired_pending:
+            if pending is not None:
                 if incoming_value != pending.target:
                     continue
                 if (
@@ -153,20 +168,24 @@ class PropertyState:
                     < pending.issued_at_ms - CONFIRM_CLOCK_SKEW_MS
                 ):
                     continue
-                self._pending.pop(pending_key, None)
-            elif expired_pending:
-                self._pending.pop(pending_key, None)
 
             current = properties.get(key)
-            current_time = _property_time(current)
+            # Compare with the last reported value. The optimistic timestamp
+            # comes from the host clock and may be ahead of the device clock.
+            current_time = _property_time(pending.previous if pending else current)
             if (
-                not expired_pending
-                and incoming_time is not None
+                incoming_time is not None
                 and current_time is not None
                 and incoming_time < current_time
             ):
                 continue
+            if pending is not None:
+                del self._pending[pending_key]
 
+            # A fresh report restores availability even if the value is unchanged.
+            if iot_id in self._unavailable:
+                self._unavailable.remove(iot_id)
+                changed = True
             if current != incoming_property:
                 properties[key] = incoming_property
                 changed = True
@@ -175,7 +194,7 @@ class PropertyState:
 
     def snapshot(self) -> dict[str, dict[str, Any]]:
         """Return a shallow top-level snapshot suitable for a coordinator."""
-        return dict(self.data)
+        return {key: props for key, props in self.data.items() if key not in self._unavailable}
 
 
 def _property_time(value: Any) -> int | None:

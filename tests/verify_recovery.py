@@ -23,7 +23,8 @@ from homeassistant.helpers import frame
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from custom_components.air352 import async_setup_entry, sensor, switch
+from custom_components.air352 import async_setup_entry
+from custom_components.air352 import select, sensor, switch
 from custom_components.air352.const import DOMAIN, H300_PRODUCT_KEY
 from custom_components.air352.api import (
     Air352ApiClient,
@@ -92,6 +93,97 @@ async def setup_h300(runtime, properties):
     await sensor.async_setup_entry(hass, entry, sensors.extend)
     await switch.async_setup_entry(hass, entry, switches.extend)
     return sensors, switches
+
+
+@pytest.mark.asyncio
+async def test_sensor_goes_unavailable_on_failed_poll_and_recovers(runtime):
+    _, _, api, coordinator = runtime
+    sensors, _ = await setup_h300(runtime, {"PM25": {"value": 12}})
+    assert sensors[0].available
+    api.get_device_properties.side_effect = Air352ConnectionError("offline")
+    await coordinator.async_refresh()
+    assert not sensors[0].available
+    api.get_device_properties.side_effect = None
+    api.get_device_properties.return_value = {"PM25": {"value": 7}}
+    await coordinator.async_refresh()
+    assert sensors[0].available and sensors[0].native_value == 7
+
+
+@pytest.mark.asyncio
+async def test_binary_switch_state_is_not_python_truthiness(runtime):
+    _, _, api, coordinator = runtime
+    _, switches = await setup_h300(runtime, {"PowerSwitch": {"value": "0"}})
+    for raw, expected in (
+        ("0", False), (" 1 ", True), (0, False), (1, True), (True, True),
+        (False, False), (None, None), ("bad", None), (2, None), ({}, None),
+    ):
+        api.get_device_properties.return_value = {"PowerSwitch": {"value": raw}}
+        await coordinator.async_refresh()
+        assert switches[0].is_on is expected, raw
+    api.set_device_properties.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_h300_gear_does_not_imply_power_on_with_real_coordinator(runtime):
+    hass, entry, api, coordinator = runtime
+    _, switches = await setup_h300(
+        runtime, {"PowerSwitch": 0, "WorkMode": 1, "WindSpeed": 1}
+    )
+    selects = []
+    await select.async_setup_entry(hass, entry, selects.extend)
+    gear = next(e for e in selects if e.translation_key == "manual_gear")
+    await gear.async_select_option("gear_3")
+    api.set_device_properties.assert_awaited_once_with(
+        "unit", {"WindSpeed": 3, "WorkMode": 4}
+    )
+    assert switches[0].is_on is False
+    assert ("unit", "PowerSwitch") not in coordinator._property_state._pending
+
+
+@pytest.mark.asyncio
+async def test_h300_partial_gear_confirmation_expires_only_missing_speed(runtime):
+    hass, entry, api, coordinator = runtime
+    _, switches = await setup_h300(
+        runtime, {"PowerSwitch": 0, "WorkMode": 1, "WindSpeed": 1}
+    )
+    selects = []
+    await select.async_setup_entry(hass, entry, selects.extend)
+    gear = next(e for e in selects if e.translation_key == "manual_gear")
+    with patch("custom_components.air352.state.time") as clock:
+        clock.monotonic.return_value = 10
+        clock.time.return_value = 100
+        await gear.async_select_option("gear_3")
+        clock.monotonic.return_value = 11
+        await coordinator._async_handle_mobile_message(
+            "thing/properties",
+            {"params": {"iotId": "unit", "items": {"WorkMode": 4}}},
+        )
+        api.get_device_properties.return_value = {"PM25": 10}
+        clock.monotonic.return_value = 24
+        await coordinator.async_refresh()
+        assert gear.current_option == "gear_3"
+        clock.monotonic.return_value = 25
+        await coordinator.async_refresh()
+        assert gear.current_option == "gear_1"
+        assert switches[0].is_on is False
+        assert not coordinator._property_state._pending
+        api.get_device_properties.return_value = {"WindSpeed": 3}
+        await coordinator.async_refresh()
+        assert gear.current_option == "gear_3"
+    api.set_device_properties.assert_awaited_once_with(
+        "unit", {"WindSpeed": 3, "WorkMode": 4}
+    )
+
+
+@pytest.mark.asyncio
+async def test_cancelled_command_restores_previous_state(runtime):
+    _, _, api, coordinator = runtime
+    _, switches = await setup_h300(runtime, {"PowerSwitch": 0})
+    api.set_device_properties.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await switches[0].async_turn_on()
+    assert switches[0].is_on is False
+    assert not coordinator._property_state._pending
 
 
 @pytest.mark.asyncio
@@ -217,6 +309,38 @@ async def test_one_unavailable_device_does_not_disable_healthy_devices(runtime):
     ]
     data = await coordinator._async_update_data()
     assert data["good"]["PM25"]["value"] == 14
+
+
+@pytest.mark.asyncio
+async def test_partial_outage_hides_only_failed_device_until_report(runtime):
+    hass, entry, api, coordinator = runtime
+    api.get_device_list.return_value = [
+        {"iotId": name, "categoryKey": "humidifier", "productKey": H300_PRODUCT_KEY}
+        for name in ("first", "second")
+    ]
+    api.get_device_properties.return_value = {"PM25": 12, "PowerSwitch": 0}
+    await start_coordinator(coordinator)
+    hass.data[DOMAIN] = {entry.entry_id: coordinator}
+    sensors, switches = [], []
+    await sensor.async_setup_entry(hass, entry, sensors.extend)
+    await switch.async_setup_entry(hass, entry, switches.extend)
+    api.get_device_properties.side_effect = [
+        {"PM25": 7}, Air352ConnectionError("offline")
+    ]
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    assert sensors[0].available and sensors[0].native_value == 7
+    assert switches[0].available
+    assert not sensors[1].available
+    assert not switches[1].available
+    for name in ("first", "second"):
+        await coordinator._async_handle_mobile_message(
+            "thing/properties",
+            {"params": {"iotId": name, "items": {"PM25": 12}}},
+        )
+        assert sensors[1].available is (name == "second")
+    assert switches[1].available
+    assert sensors[1].native_value == 12
 
 
 @pytest.mark.asyncio
