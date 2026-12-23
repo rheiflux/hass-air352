@@ -24,8 +24,8 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from custom_components.air352 import async_setup_entry
-from custom_components.air352 import select, sensor, switch
-from custom_components.air352.const import DOMAIN, H300_PRODUCT_KEY
+from custom_components.air352 import fan, number, select, sensor, switch
+from custom_components.air352.const import DOMAIN, H300_PRODUCT_KEY, Z120_PRODUCT_KEY
 from custom_components.air352.api import (
     Air352ApiClient,
     Air352ApiError,
@@ -147,6 +147,58 @@ async def test_string_switch_report_survives_later_partial_refresh(runtime, init
     expected = not initial
     assert power.is_on is expected
     api.set_device_properties.assert_awaited_once_with("unit", {"PowerSwitch": 1 - initial})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("speed_key", ["WindSpeed", "windspeed"])
+async def test_z120_fan_agrees_with_controls_on_string_reports(runtime, speed_key):
+    hass, entry, api, coordinator = runtime
+    api.get_device_list.return_value = [
+        {"iotId": "unit", "categoryKey": "AirPurifier", "productKey": Z120_PRODUCT_KEY}
+    ]
+    api.get_device_properties.return_value = {"PowerSwitch": 1, speed_key: 1, "WorkMode": 4}
+    api.set_device_properties = AsyncMock()
+    with patch.object(coordinator, "_async_request_active_reports", AsyncMock()):
+        await start_coordinator(coordinator)
+    hass.data[DOMAIN] = {entry.entry_id: coordinator}
+    fans, switches = [], []
+    await fan.async_setup_entry(hass, entry, fans.extend)
+    await switch.async_setup_entry(hass, entry, switches.extend)
+    await fans[0].async_set_preset_mode("gear_3")
+    await switches[0].async_turn_off()
+    await coordinator._async_handle_mobile_message(
+        "thing/properties",
+        {"params": {"iotId": "unit", "items": {
+            "PowerSwitch": "0", speed_key: "3", "WorkMode": "4",
+        }}},
+    )
+    assert switches[0].is_on is fans[0].is_on is False
+    assert fans[0].preset_mode == "gear_3"
+    assert fans[0].percentage == 50
+    assert not coordinator._property_state._pending
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("report", ["55", "55.0", 55, "55.5", "bad"])
+async def test_h300_humidity_confirmation_survives_partial_update(runtime, report):
+    hass, entry, api, coordinator = runtime
+    await setup_h300(runtime, {"targetHumidity": 50.0})
+    numbers = []
+    await number.async_setup_entry(hass, entry, numbers.extend)
+    with patch("custom_components.air352.state.time") as clock:
+        clock.monotonic.return_value = 10
+        clock.time.return_value = 100
+        await numbers[0].async_set_native_value(55)
+        clock.monotonic.return_value = 11
+        await coordinator._async_handle_mobile_message(
+            "thing/properties",
+            {"params": {"iotId": "unit", "items": {"targetHumidity": report}}},
+        )
+        clock.monotonic.return_value = 26
+        api.get_device_properties.return_value = {"PM25": 10}
+        await coordinator.async_refresh()
+    assert numbers[0].native_value == (50 if report in ("55.5", "bad") else 55)
+    api.set_device_properties.assert_awaited_once_with("unit", {"targetHumidity": 55.0})
 
 
 @pytest.mark.asyncio
@@ -367,6 +419,50 @@ async def test_partial_outage_hides_only_failed_device_until_report(runtime):
         assert sensors[1].available is (name == "second")
     assert switches[1].available
     assert sensors[1].native_value == 12
+
+
+@pytest.mark.asyncio
+async def test_cancelled_device_poll_propagates(runtime):
+    _, _, api, coordinator = runtime
+    await start_coordinator(coordinator)
+    api.get_device_properties.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await coordinator._async_update_data()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [12, 15])
+@pytest.mark.parametrize("all_fail", [True, False])
+async def test_push_while_poll_pending_wins_over_failed_poll(runtime, value, all_fail):
+    _, _, api, coordinator = runtime
+    api.get_device_list.return_value = [{"iotId": "first"}, {"iotId": "second"}]
+    await start_coordinator(coordinator)
+    failed = asyncio.Event()
+    release = asyncio.Event()
+
+    async def poll(device):
+        if device == "first":
+            failed.set()
+            raise Air352ConnectionError("offline")
+        await release.wait()
+        if all_fail:
+            raise Air352ConnectionError("offline")
+        return {"PM25": 10}
+
+    api.get_device_properties.side_effect = poll
+    task = asyncio.create_task(coordinator.async_refresh())
+    try:
+        await asyncio.wait_for(failed.wait(), 2)
+        await coordinator._async_handle_mobile_message(
+            "thing/properties",
+            {"params": {"iotId": "first", "items": {"PM25": value}}},
+        )
+    finally:
+        release.set()
+        await task
+    assert coordinator.last_update_success
+    assert coordinator.data["first"]["PM25"]["value"] == value
+    assert ("second" in coordinator.data) is not all_fail
 
 
 @pytest.mark.asyncio

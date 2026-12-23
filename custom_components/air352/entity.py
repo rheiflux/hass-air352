@@ -13,6 +13,17 @@ if TYPE_CHECKING:
     from homeassistant.helpers.entity import Entity
 
 
+def binary_state(value: Any) -> bool | None:
+    """Decode the same binary reports for switches and legacy fans."""
+    if isinstance(value, str):
+        value = value.strip()
+    if value in (0, "0"):
+        return False
+    if value in (1, "1"):
+        return True
+    return None
+
+
 def async_watch_missing_properties(
     coordinator: Air352Coordinator,
     entry: ConfigEntry,

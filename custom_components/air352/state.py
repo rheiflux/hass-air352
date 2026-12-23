@@ -34,6 +34,11 @@ class PropertyState:
         self.data: dict[str, dict[str, Any]] = {}
         self._pending: dict[tuple[str, str], PendingProperty] = {}
         self._unavailable: set[str] = set()
+        self._report_numbers: dict[str, int] = {}
+
+    def report_number(self, iot_id: str) -> int:
+        """Count accepted device reports, including unchanged values."""
+        return self._report_numbers.get(iot_id, 0)
 
     def mark_unavailable(self, iot_id: str) -> None:
         """Hide cached readings after a failed poll without losing timestamps."""
@@ -136,6 +141,7 @@ class PropertyState:
         now = monotonic_now if monotonic_now is not None else time.monotonic()
         properties = self.data.setdefault(iot_id, {})
         changed = False
+        accepted = False
 
         # A partial update can omit a command field indefinitely. Expire each
         # pending field separately before comparing incoming device timestamps.
@@ -159,22 +165,6 @@ class PropertyState:
             incoming_time = _property_time(incoming_property)
             pending_key = (iot_id, key)
             pending = self._pending.get(pending_key)
-            if pending is not None:
-                # Integer commands can be echoed as decimal strings. Keep the
-                # original report, and apply the same freshness checks below.
-                if incoming_value != pending.target and not (
-                    type(pending.target) is int
-                    and isinstance(incoming_value, str)
-                    and incoming_value.strip() == str(pending.target)
-                ):
-                    continue
-                if (
-                    incoming_time is not None
-                    and incoming_time
-                    < pending.issued_at_ms - CONFIRM_CLOCK_SKEW_MS
-                ):
-                    continue
-
             current = properties.get(key)
             # Compare with the last reported value. The optimistic timestamp
             # comes from the host clock and may be ahead of the device clock.
@@ -186,21 +176,67 @@ class PropertyState:
             ):
                 continue
             if pending is not None:
+                # A repeated pre-command snapshot cannot confirm a reversal.
+                if (
+                    pending.predecessor is not None
+                    and incoming_time is not None
+                    and incoming_time == current_time
+                ):
+                    continue
+                match = pending
+                while match is not None and not _matches_target(incoming_value, match.target):
+                    match = match.predecessor
+                if match is None or (
+                    incoming_time is not None
+                    and incoming_time < match.issued_at_ms - CONFIRM_CLOCK_SKEW_MS
+                ):
+                    continue
+                if match is not pending:
+                    # Preserve newer optimistic commands but roll them back
+                    # to this confirmed report, never to the old baseline.
+                    if incoming_time is None:
+                        continue
+                    cursor = pending
+                    while cursor is not match:
+                        cursor.previous = incoming_property
+                        if cursor.predecessor is match:
+                            cursor.predecessor = None
+                            break
+                        cursor = cursor.predecessor
+                    accepted = True
+                    continue
                 del self._pending[pending_key]
 
-            # A fresh report restores availability even if the value is unchanged.
-            if iot_id in self._unavailable:
-                self._unavailable.remove(iot_id)
-                changed = True
+            accepted = True
             if current != incoming_property:
                 properties[key] = incoming_property
                 changed = True
 
+        if accepted:
+            self._report_numbers[iot_id] = self.report_number(iot_id) + 1
+            if iot_id in self._unavailable:
+                self._unavailable.remove(iot_id)
+                changed = True
         return changed
 
     def snapshot(self) -> dict[str, dict[str, Any]]:
         """Return a shallow top-level snapshot suitable for a coordinator."""
         return {key: props for key, props in self.data.items() if key not in self._unavailable}
+
+
+def _matches_target(value: Any, target: Any) -> bool:
+    """Compare numeric echoes without changing the raw report or its timestamp."""
+    if not isinstance(value, str):
+        return value == target
+    if type(target) is int:
+        return value.strip() == str(target)
+    if isinstance(target, float):
+        # The humidity number writes a float but may read "55" or "55.0".
+        try:
+            return float(value) == target
+        except ValueError:
+            return False
+    return value == target
 
 
 def _property_time(value: Any) -> int | None:

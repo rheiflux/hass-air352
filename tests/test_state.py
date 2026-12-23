@@ -206,6 +206,77 @@ class PropertyStateTests(unittest.TestCase):
         self.assertEqual(self.state.data["iot-1"]["PM25"]["value"], 9)
         self.assertEqual(self.state.data["iot-1"]["TVOC"]["value"], 220)
 
+    def test_old_snapshot_does_not_confirm_replacement_command(self):
+        for value in (1, "1"):
+            with self.subTest(value=value):
+                self.setUp()
+                first = self.state.begin_command(
+                    "iot-1", {"PowerSwitch": 0}, now_ms=2_000, monotonic_now=2
+                )
+                second = self.state.begin_command(
+                    "iot-1", {"PowerSwitch": 1}, now_ms=3_000, monotonic_now=3
+                )
+                self.state.merge_device(
+                    "iot-1", {"PowerSwitch": {"value": value, "time": 1_000}},
+                    source="rest", monotonic_now=4,
+                )
+                self.state.rollback_command(second, monotonic_now=5)
+                self.assertEqual(self.state.data["iot-1"]["PowerSwitch"]["value"], 0)
+                self.assertEqual(self.state._pending["iot-1", "PowerSwitch"].token, first)
+
+    def test_confirmation_of_predecessor_becomes_rollback_baseline(self):
+        for outcome in ("failure", "timeout"):
+            with self.subTest(outcome=outcome):
+                self.setUp()
+                first = self.state.begin_command(
+                    "iot-1", {"PowerSwitch": 0}, now_ms=2_000, monotonic_now=2
+                )
+                second = self.state.begin_command(
+                    "iot-1", {"PowerSwitch": 1}, now_ms=3_000, monotonic_now=3
+                )
+                self.state.merge_device(
+                    "iot-1", {"PowerSwitch": {"value": "0", "time": 2_500}},
+                    source="push", monotonic_now=4,
+                )
+                self.assertEqual(self.state.data["iot-1"]["PowerSwitch"]["value"], 1)
+                if outcome == "failure":
+                    self.state.rollback_command(second, monotonic_now=5)
+                self.state.merge_device("iot-1", {"PM25": 8}, source="rest", monotonic_now=19)
+                self.state.rollback_command(first, monotonic_now=20)
+                self.assertFalse(self.state._pending)
+                self.assertEqual(
+                    self.state.data["iot-1"]["PowerSwitch"], {"value": "0", "time": 2_500}
+                )
+
+    def test_three_commands_keep_the_last_confirmed_baseline(self):
+        self.state.begin_command("iot-1", {"WindSpeed": 2}, now_ms=2_000, monotonic_now=2)
+        b = self.state.begin_command("iot-1", {"WindSpeed": 3}, now_ms=3_000, monotonic_now=3)
+        c = self.state.begin_command("iot-1", {"WindSpeed": 4}, now_ms=4_000, monotonic_now=4)
+        self.state.merge_device(
+            "iot-1", {"WindSpeed": {"value": 2, "time": 2_400}},
+            source="push", monotonic_now=5,
+        )
+        self.state.rollback_command(c, monotonic_now=6)
+        self.assertEqual(self.state.data["iot-1"]["WindSpeed"]["value"], 3)
+        self.state.rollback_command(b, monotonic_now=7)
+        self.assertEqual(self.state.data["iot-1"]["WindSpeed"]["value"], 2)
+        self.assertFalse(self.state._pending)
+
+    def test_newer_confirmation_of_replacement_survives_rollback(self):
+        self.state.begin_command(
+            "iot-1", {"PowerSwitch": 0}, now_ms=2_000, monotonic_now=2
+        )
+        second = self.state.begin_command(
+            "iot-1", {"PowerSwitch": 1}, now_ms=3_000, monotonic_now=3
+        )
+        self.state.merge_device(
+            "iot-1", {"PowerSwitch": {"value": "1", "time": 3_100}},
+            source="push", monotonic_now=4,
+        )
+        self.state.rollback_command(second, monotonic_now=5)
+        self.assertEqual(self.state.data["iot-1"]["PowerSwitch"]["time"], 3_100)
+        self.assertFalse(self.state._pending)
+
     def test_failed_replacement_command_preserves_predecessor_deadline(self) -> None:
         self.state.begin_command(
             "iot-1",

@@ -22,7 +22,7 @@ from .const import (
     normalize_device_category,
 )
 from .coordinator import Air352Coordinator
-from .entity import async_set_device_properties
+from .entity import async_set_device_properties, binary_state
 
 SPEED_RANGE = (1, 6)
 
@@ -213,10 +213,7 @@ class Air352Fan(CoordinatorEntity[Air352Coordinator], FanEntity):
 
     @property
     def is_on(self) -> bool | None:
-        val = self._get_prop_value("PowerSwitch")
-        if val is None:
-            return None
-        return bool(val)
+        return binary_state(self._get_prop_value("PowerSwitch"))
 
     @property
     def percentage(self) -> int | None:
@@ -224,6 +221,10 @@ class Air352Fan(CoordinatorEntity[Air352Coordinator], FanEntity):
         if speed_key is None:
             return None
         val = self._get_prop_value(speed_key)
+        if isinstance(val, str):
+            val = normalize_workmode_value(val)
+            if val is None or not 0 <= val <= SPEED_RANGE[1]:
+                return None
         if val is None or val == 0:
             return 0
         return ranged_value_to_percentage(SPEED_RANGE, val)

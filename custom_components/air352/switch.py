@@ -24,7 +24,7 @@ from .const import (
     normalize_device_category,
 )
 from .coordinator import Air352Coordinator
-from .entity import async_set_device_properties, async_watch_missing_properties
+from .entity import async_set_device_properties, async_watch_missing_properties, binary_state
 
 
 def _reported_setting(props: dict[str, Any], key: str) -> int | None:
@@ -207,13 +207,7 @@ class Air352Switch(CoordinatorEntity[Air352Coordinator], SwitchEntity):
         if prop is None:
             return None
         val = prop.get("value") if isinstance(prop, dict) else prop
-        if isinstance(val, str):
-            val = val.strip()
-        if val in (0, "0"):
-            return False
-        if val in (1, "1"):
-            return True
-        return None
+        return binary_state(val)
 
     async def _async_build_command_payload(
         self, target: int

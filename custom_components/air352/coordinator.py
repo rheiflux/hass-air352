@@ -137,6 +137,10 @@ class Air352Coordinator(DataUpdateCoordinator):
     async def _async_update_data(self) -> dict[str, dict]:
         try:
             await self._async_request_active_reports()
+            before = {
+                d["iotId"]: self._property_state.report_number(d["iotId"])
+                for d in self.devices
+            }
             tasks = [self.api.get_device_properties(d["iotId"]) for d in self.devices]
             results = await asyncio.gather(*tasks, return_exceptions=True)
         except Air352AuthError as e:
@@ -144,20 +148,26 @@ class Air352Coordinator(DataUpdateCoordinator):
         except (Air352ConnectionError, Air352ApiError) as e:
             raise UpdateFailed(str(e)) from e
 
+        failures = 0
         for dev, result in zip(self.devices, results):
             iot_id = dev["iotId"]
+            if isinstance(result, asyncio.CancelledError):
+                raise result
             if isinstance(result, Air352AuthError):
                 raise ConfigEntryAuthFailed(str(result)) from result
             if isinstance(result, Exception):
                 _LOGGER.debug("Failed to get properties for %s: %s", iot_id, result)
-                self._property_state.mark_unavailable(iot_id)
+                # A push can arrive while gather waits for a slower device.
+                if self._property_state.report_number(iot_id) == before[iot_id]:
+                    self._property_state.mark_unavailable(iot_id)
+                    failures += 1
             else:
                 self._property_state.merge_device(
                     iot_id,
                     result,
                     source="rest",
                 )
-        if results and all(isinstance(result, Exception) for result in results):
+        if results and failures == len(results):
             raise UpdateFailed("Unable to refresh any 352 device") from results[0]
         return self._property_state.snapshot()
 
