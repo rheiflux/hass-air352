@@ -201,11 +201,9 @@ class H300SwitchTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         for key, initial in (
-            ("AirDryingSwitch", True),
             ("NegativegroupSwitch", True),
             ("HumidificationFunction", True),
             ("illumination", True),
-            ("StandbySensorSwitch", True),
         ):
             with self.subTest(key=key):
                 self.coordinator.api.set_device_properties.reset_mock()
@@ -227,19 +225,22 @@ class H300SwitchTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertTrue(entity.is_on)
 
-    async def test_h300_smart_mode_does_not_send_composite_frame(self) -> None:
-        entity = self._entity("SmartModeSwitch")
-
-        await entity.async_turn_on()
-
+    async def test_h300_settings_do_not_use_fallback_api(self) -> None:
+        for key in ("SmartModeSwitch", "StandbySensorSwitch", "AirDryingSwitch"):
+            entity = self._entity(key)
+            initial = entity.is_on
+            for action in (entity.async_turn_on, entity.async_turn_off):
+                with self.subTest(key=key, action=action.__name__):
+                    with self.assertRaises(HomeAssistantError) as error:
+                        await action()
+                    self.assertEqual(error.exception.translation_key, "h300_settings_read_only")
+                    self.assertIs(entity.is_on, initial)
         self.coordinator.async_query_z120_settings.assert_not_awaited()
-        self.coordinator.api.set_device_properties.assert_awaited_once_with(
-            "iot-1", {"SmartModeSwitch": 1}
-        )
-        self.assertTrue(entity.is_on)
+        self.coordinator.api.set_device_properties.assert_not_awaited()
+        self.coordinator.async_set_updated_data.assert_not_called()
 
     async def test_h300_cloud_failure_keeps_previous_state(self) -> None:
-        entity = self._entity("AirDryingSwitch")
+        entity = self._entity("HumidificationFunction")
         self.coordinator.api.set_device_properties.side_effect = RuntimeError(
             "cloud error"
         )

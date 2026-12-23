@@ -24,6 +24,7 @@ from .const import (
     normalize_device_category,
 )
 from .coordinator import Air352Coordinator
+from .h300 import check_settings_write
 from .entity import async_set_device_properties, async_watch_missing_properties, binary_state
 
 
@@ -220,6 +221,9 @@ class Air352Switch(CoordinatorEntity[Air352Coordinator], SwitchEntity):
         self, target: int
     ) -> tuple[dict[str, int], dict[str, int]]:
         key = self.entity_description.key
+        check_settings_write(
+            self.coordinator, self._iot_id, {key: target}, product_key=self._product_key
+        )
         if (
             self._product_key != Z120_PRODUCT_KEY
             or key not in Z120_COMPOSITE_SETTING_SWITCHES

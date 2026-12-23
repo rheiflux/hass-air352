@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
 import time
@@ -35,6 +36,7 @@ class PropertyState:
         self._pending: dict[tuple[str, str], PendingProperty] = {}
         self._unavailable: set[str] = set()
         self._report_numbers: dict[str, int] = {}
+        self._last_timed: dict[tuple[str, str], int] = {}
 
     def report_number(self, iot_id: str) -> int:
         """Count accepted device reports, including unchanged values."""
@@ -135,10 +137,12 @@ class PropertyState:
         incoming: dict[str, Any],
         *,
         source: str,
+        time_reader: Callable[[Any], int | None] | None = None,
         monotonic_now: float | None = None,
     ) -> bool:
         """Merge one REST or push property set, returning whether state changed."""
         now = monotonic_now if monotonic_now is not None else time.monotonic()
+        read_time = time_reader or _property_time
         properties = self.data.setdefault(iot_id, {})
         changed = False
         accepted = False
@@ -162,13 +166,19 @@ class PropertyState:
                 else {"value": raw_property}
             )
             incoming_value = incoming_property.get("value")
-            incoming_time = _property_time(incoming_property)
+            incoming_time = read_time(incoming_property)
+            if time_reader is not None and "time" in incoming_property and incoming_time is None:
+                # An explicit invalid time must not behave like an untimed echo.
+                continue
             pending_key = (iot_id, key)
             pending = self._pending.get(pending_key)
             current = properties.get(key)
             # Compare with the last reported value. The optimistic timestamp
             # comes from the host clock and may be ahead of the device clock.
-            current_time = _property_time(pending.previous if pending else current)
+            current_time = read_time(pending.previous if pending else current)
+            if time_reader is not None and current_time is None:
+                # A later untimed field must not erase the last ordering evidence.
+                current_time = self._last_timed.get(pending_key)
             if (
                 incoming_time is not None
                 and current_time is not None
@@ -176,6 +186,14 @@ class PropertyState:
             ):
                 continue
             if pending is not None:
+                if time_reader is not None:
+                    if incoming_time is None and current_time is not None:
+                        continue
+                    if incoming_time is not None and (
+                        incoming_time < 1_000_000_000_000 or incoming_time == current_time
+                    ):
+                        # Relative stamps and repeats cannot prove command execution.
+                        continue
                 # A repeated pre-command snapshot cannot confirm a reversal.
                 if pending.predecessor is not None:
                     if incoming_time is not None and incoming_time == current_time:
@@ -206,10 +224,14 @@ class PropertyState:
                             cursor.predecessor = None
                             break
                         cursor = cursor.predecessor
+                    if time_reader is not None:
+                        self._last_timed[pending_key] = incoming_time
                     accepted = True
                     continue
                 del self._pending[pending_key]
 
+            if time_reader is not None and incoming_time is not None:
+                self._last_timed[pending_key] = incoming_time
             accepted = True
             if current != incoming_property:
                 properties[key] = incoming_property

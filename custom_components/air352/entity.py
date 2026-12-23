@@ -8,6 +8,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import Air352Coordinator
+from .h300 import check_settings_write
 
 if TYPE_CHECKING:
     from homeassistant.helpers.entity import Entity
@@ -72,6 +73,7 @@ async def async_set_device_properties(
             )
             return
 
+        check_settings_write(coordinator, iot_id, values, optimistic_values)
         await coordinator.api.set_device_properties(iot_id, values)
     except HomeAssistantError:
         raise

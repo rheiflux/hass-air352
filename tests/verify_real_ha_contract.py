@@ -4,6 +4,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
+from homeassistant.exceptions import HomeAssistantError
+
 from custom_components.air352.const import (
     DEVICE_TYPE_AIR,
     DEVICE_TYPE_HUMIDIFIER,
@@ -228,7 +230,15 @@ class H300RealHomeAssistantContractTests(unittest.IsolatedAsyncioTestCase):
         numbers = await self._setup(number_platform)
         self.coordinator.data["iot-1"]["PowerSwitch"]["value"] = 0
 
-        await self._by_id(switches, "AirDryingSwitch").async_turn_off()
+        for key in ("SmartModeSwitch", "StandbySensorSwitch", "AirDryingSwitch"):
+            entity = self._by_id(switches, key)
+            initial = entity.is_on
+            for action in (entity.async_turn_on, entity.async_turn_off, entity.async_toggle):
+                with self.assertRaises(HomeAssistantError) as error:
+                    await action()
+                self.assertEqual(error.exception.translation_key, "h300_settings_read_only")
+                self.assertIs(entity.is_on, initial)
+        self.coordinator.api.set_device_properties.assert_not_awaited()
         await self._by_id(selects, "WorkMode").async_select_option("sleep")
         await self._by_id(selects, "WindSpeed").async_select_option("gear_3")
         await self._by_id(numbers, "targetHumidity").async_set_native_value(80)
@@ -236,7 +246,6 @@ class H300RealHomeAssistantContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.coordinator.api.set_device_properties.await_args_list,
             [
-                call("iot-1", {"AirDryingSwitch": 0}),
                 call("iot-1", {"WorkMode": 2}),
                 call("iot-1", {"WindSpeed": 3, "WorkMode": 4}),
                 call("iot-1", {"targetHumidity": 80.0}),

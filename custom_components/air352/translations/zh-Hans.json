@@ -28,17 +28,11 @@
     }
   },
   "exceptions": {
-    "h300_settings_busy": {
-      "message": "H300 正在核对上次设置，请等待结果后再操作。"
+    "air352_model_uncertain": {
+      "message": "设备机型缺失或信息冲突，已暂停本次操作。"
     },
-    "h300_settings_incomplete": {
-      "message": "未能完整读取传感器常开、智感模式和风干模式，本次未发送指令。"
-    },
-    "h300_settings_conflict": {
-      "message": "检测到另一项设置也发生了变化，请在 App 中核对传感器常开、智感模式和风干模式。"
-    },
-    "h300_settings_unconfirmed": {
-      "message": "尚未及时确认 H300 设置是否生效，请先在 App 中核对，避免重复操作。"
+    "h300_settings_read_only": {
+      "message": "H300 的风干模式、传感器常开和智感模式暂时只读。未发送指令。"
     }
   },
   "options": {

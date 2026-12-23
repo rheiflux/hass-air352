@@ -28,17 +28,11 @@
     }
   },
   "exceptions": {
-    "h300_settings_busy": {
-      "message": "An H300 setting is being checked. Wait for the result before trying again."
+    "air352_model_uncertain": {
+      "message": "The device model is missing or inconsistent. This operation was blocked."
     },
-    "h300_settings_incomplete": {
-      "message": "Could not read all three H300 settings. No command was sent."
-    },
-    "h300_settings_conflict": {
-      "message": "Another H300 setting also changed. Check standby sensor, smart mode and air drying in the app."
-    },
-    "h300_settings_unconfirmed": {
-      "message": "The H300 change was not confirmed in time. Check the app before retrying."
+    "h300_settings_read_only": {
+      "message": "Air drying, standby sensor and smart mode are temporarily read-only on H300. No command was sent."
     }
   },
   "options": {

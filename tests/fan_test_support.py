@@ -116,7 +116,10 @@ def load_fan_module():
 
     const = types.ModuleType("custom_components.air352.const")
     const.DOMAIN = "air352"
+    const.Z120_REFRESH_PROPERTY = "ResearchAllProperty"
+    const.Z120_SETTINGS_REFRESH_PROPERTY = "SetResearchAll"
     const.MANUFACTURER = "352"
+    const.H300_PRODUCT_KEY = "test-h300"
     const.DEVICE_TYPE_AIR = "AirPurifier"
     const.Z120_PRODUCT_KEY = "a10n269QEvP"
     const.normalize_device_category = lambda value: value

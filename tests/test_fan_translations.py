@@ -13,7 +13,7 @@ class SplitControlTranslationTests(unittest.TestCase):
         manifest = json.loads(
             (REPO_ROOT / "custom_components" / "air352" / "manifest.json").read_text()
         )
-        self.assertEqual(manifest["version"], "5.2.1b3")
+        self.assertEqual(manifest["version"], "5.2.1b4")
 
     def test_all_translation_files_define_mode_and_manual_gear_selects(self):
         cases = {
@@ -67,6 +67,14 @@ class SplitControlTranslationTests(unittest.TestCase):
                     [gear["state"][f"gear_{level}"] for level in range(1, 7)],
                     expected["gears"],
                 )
+
+    def test_read_only_setting_error_is_localized(self):
+        root = REPO_ROOT / "custom_components" / "air352"
+        for relative in ("strings.json", "translations/en.json", "translations/zh-Hans.json"):
+            messages = json.loads((root / relative).read_text())["exceptions"]
+            self.assertTrue(messages["air352_model_uncertain"]["message"])
+            text = messages["h300_settings_read_only"]["message"]
+            self.assertIn("只读" if "zh-Hans" in relative else "read-only", text)
 
     def test_h300_entities_have_translations(self):
         cases = {

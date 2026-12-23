@@ -121,7 +121,10 @@ class EmptyType:
 
 
 class HomeAssistantError(Exception):
-    pass
+    def __init__(self, message=None, *, translation_domain=None, translation_key=None):
+        super().__init__(message or translation_key)
+        self.translation_domain = translation_domain
+        self.translation_key = translation_key
 
 
 def load_platform_module(platform: str):
@@ -199,6 +202,8 @@ def load_platform_module(platform: str):
 
     const = types.ModuleType("custom_components.air352.const")
     const.DOMAIN = "air352"
+    const.Z120_REFRESH_PROPERTY = "ResearchAllProperty"
+    const.Z120_SETTINGS_REFRESH_PROPERTY = "SetResearchAll"
     const.MANUFACTURER = "352"
     const.DEVICE_TYPE_AIR = "AirPurifier"
     const.DEVICE_TYPE_HUMIDIFIER = "Humidifier"
