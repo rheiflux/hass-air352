@@ -466,6 +466,33 @@ async def test_push_while_poll_pending_wins_over_failed_poll(runtime, value, all
 
 
 @pytest.mark.asyncio
+async def test_late_z120_reports_add_entities_once_without_duplicate_power(runtime):
+    hass, entry, api, coordinator = runtime
+    api.get_device_list.return_value = [
+        {"iotId": "one", "categoryKey": "AirPurifier", "productKey": Z120_PRODUCT_KEY},
+        {"iotId": "two", "categoryKey": "AirPurifier", "productKey": "other"},
+    ]
+    api.get_device_properties.side_effect = [Air352ConnectionError("offline"), {}]
+    with patch.object(coordinator, "_async_request_active_reports", AsyncMock()):
+        await start_coordinator(coordinator)
+    hass.data[DOMAIN] = {entry.entry_id: coordinator}
+    sensors, switches = [], []
+    await sensor.async_setup_entry(hass, entry, sensors.extend)
+    await switch.async_setup_entry(hass, entry, switches.extend)
+    assert not sensors
+    assert [s.unique_id for s in switches] == ["one_PowerSwitch"]
+    for device in ("two", "one", "one"):
+        await coordinator._async_handle_mobile_message(
+            "thing/properties",
+            {"params": {"iotId": device, "items": {
+                "PowerSwitch": 0, "PM25": 7, "MicrowaveSensor": 1,
+            }}},
+        )
+    assert [s.unique_id for s in sensors] == ["one_PM25"]
+    assert [s.unique_id for s in switches] == ["one_PowerSwitch", "one_MicrowaveSensor"]
+
+
+@pytest.mark.asyncio
 async def test_shutdown_cancels_native_coordinator_and_push(runtime):
     _, _, _, coordinator = runtime
     channel = SimpleNamespace(async_stop=AsyncMock())

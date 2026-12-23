@@ -28,6 +28,7 @@ from .const import (
     DEVICE_TYPE_PURIFIER,
     DEVICE_TYPE_HUMIDIFIER,
     H300_PRODUCT_KEY,
+    Z120_PRODUCT_KEY,
     normalize_device_category,
 )
 from .coordinator import Air352Coordinator
@@ -359,7 +360,10 @@ async def async_setup_entry(
                 continue
             if desc.key in props:
                 entities.append(Air352Sensor(coordinator, device, desc))
-            elif category == DEVICE_TYPE_HUMIDIFIER and product_key == H300_PRODUCT_KEY:
+            elif (category, product_key) in (
+                (DEVICE_TYPE_HUMIDIFIER, H300_PRODUCT_KEY),
+                (DEVICE_TYPE_AIR, Z120_PRODUCT_KEY),
+            ):
                 pending[iot_id, desc.key] = partial(Air352Sensor, coordinator, device, desc)
     async_add_entities(entities)
     async_watch_missing_properties(coordinator, entry, async_add_entities, pending)
