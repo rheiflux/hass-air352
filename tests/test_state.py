@@ -207,6 +207,12 @@ class PropertyStateTests(unittest.TestCase):
         self.assertEqual(self.state.data["iot-1"]["TVOC"]["value"], 220)
 
     def test_old_snapshot_does_not_confirm_replacement_command(self):
+        self._check_repeated_snapshot({"time": 1_000})
+
+    def test_untimed_snapshot_does_not_confirm_replacement_command(self):
+        self._check_repeated_snapshot({})
+
+    def _check_repeated_snapshot(self, metadata):
         for value in (1, "1"):
             with self.subTest(value=value):
                 self.setUp()
@@ -217,7 +223,7 @@ class PropertyStateTests(unittest.TestCase):
                     "iot-1", {"PowerSwitch": 1}, now_ms=3_000, monotonic_now=3
                 )
                 self.state.merge_device(
-                    "iot-1", {"PowerSwitch": {"value": value, "time": 1_000}},
+                    "iot-1", {"PowerSwitch": {"value": value, **metadata}},
                     source="rest", monotonic_now=4,
                 )
                 self.state.rollback_command(second, monotonic_now=5)

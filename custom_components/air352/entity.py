@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from homeassistant.helpers.entity import Entity
 
 
-def binary_state(value: Any) -> bool | None:
+def binary_state(value: object) -> bool | None:
     """Decode the same binary reports for switches and legacy fans."""
     if isinstance(value, str):
         value = value.strip()

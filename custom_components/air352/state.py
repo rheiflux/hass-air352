@@ -177,12 +177,15 @@ class PropertyState:
                 continue
             if pending is not None:
                 # A repeated pre-command snapshot cannot confirm a reversal.
-                if (
-                    pending.predecessor is not None
-                    and incoming_time is not None
-                    and incoming_time == current_time
-                ):
-                    continue
+                if pending.predecessor is not None:
+                    if incoming_time is not None and incoming_time == current_time:
+                        continue
+                    if (
+                        incoming_time is None
+                        and isinstance(pending.previous, dict)
+                        and _matches_target(pending.previous.get("value"), pending.target)
+                    ):
+                        continue
                 match = pending
                 while match is not None and not _matches_target(incoming_value, match.target):
                     match = match.predecessor
