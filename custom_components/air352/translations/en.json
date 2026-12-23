@@ -27,6 +27,20 @@
       "reauth_successful": "Re-authentication successful"
     }
   },
+  "exceptions": {
+    "h300_settings_busy": {
+      "message": "An H300 setting is being checked. Wait for the result before trying again."
+    },
+    "h300_settings_incomplete": {
+      "message": "Could not read all three H300 settings. No command was sent."
+    },
+    "h300_settings_conflict": {
+      "message": "Another H300 setting also changed. Check standby sensor, smart mode and air drying in the app."
+    },
+    "h300_settings_unconfirmed": {
+      "message": "The H300 change was not confirmed in time. Check the app before retrying."
+    }
+  },
   "options": {
     "step": {
       "init": {
@@ -158,6 +172,8 @@
       }
     },
     "switch": {
+      "h300_powerswitch": { "name": "Power" },
+      "h300_illumination": { "name": "Light" },
       "powerswitch": { "name": "Power" },
       "childlockswitch": { "name": "Child lock" },
       "screenswitch": { "name": "Screen" },
@@ -173,7 +189,7 @@
       "humidificationfunction": { "name": "Humidification" }
     },
     "number": {
-      "target_humidity": { "name": "Target humidity" }
+      "target_humidity": { "name": "Skin target humidity" }
     }
   }
 }

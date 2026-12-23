@@ -18,7 +18,11 @@ from homeassistant.config_entries import (
     current_entry,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryNotReady,
+    HomeAssistantError,
+)
 from homeassistant.helpers import frame
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
@@ -93,6 +97,297 @@ async def setup_h300(runtime, properties):
     await sensor.async_setup_entry(hass, entry, sensors.extend)
     await switch.async_setup_entry(hass, entry, switches.extend)
     return sensors, switches
+
+
+H300_SETTINGS = ("SmartModeSwitch", "StandbySensorSwitch", "AirDryingSwitch")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["rest", "push"])
+@pytest.mark.parametrize("key", H300_SETTINGS)
+async def test_h300_partial_and_paired_reports(runtime, source, key):
+    """Partial echoes leave siblings intact. Newer paired updates still win."""
+    _, _, api, coordinator = runtime
+    initial = {k: {"value": int(k != key), "time": 90_000} for k in H300_SETTINGS}
+    _, switches = await setup_h300(runtime, initial)
+    settings = {s.entity_description.key: s for s in switches}
+    others = [k for k in H300_SETTINGS if k != key]
+
+    async def report(items):
+        if source == "rest":
+            api.get_device_properties.return_value = items
+            await coordinator.async_refresh()
+        else:
+            await coordinator._async_handle_mobile_message(
+                "thing/properties", {"params": {"iotId": "unit", "items": items}}
+            )
+
+    await report({key: {"value": 1, "time": 101_000}})
+    assert all(settings[k].is_on is True for k in H300_SETTINGS)
+    await report({k: {"value": 0, "time": 89_000} for k in others})
+    assert all(settings[k].is_on is True for k in H300_SETTINGS)
+    await report({k: {"value": 0, "time": 103_000} for k in others})
+    assert all(settings[k].is_on is False for k in others)
+    assert settings[key].is_on is True
+    api.set_device_properties.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", H300_SETTINGS)
+@pytest.mark.parametrize("target", [0, 1])
+async def test_h300_setting_waits_for_confirmation(runtime, key, target):
+    _, _, api, coordinator = runtime
+    before = {**dict.fromkeys(H300_SETTINGS, 0), key: 1 - target}
+    _, switches = await setup_h300(runtime, before)
+    setting = next(s for s in switches if s.entity_description.key == key)
+    after = {**before, key: {"value": f" {target} "}}
+    api.get_device_properties.side_effect = [before, before, after]
+    checks = []
+
+    async def check_pending(delay):
+        checks.append(delay)
+        assert setting.is_on is bool(1 - target)
+        assert not coordinator._property_state._pending
+
+    with patch("custom_components.air352.coordinator.asyncio.sleep", check_pending):
+        if target:
+            await setting.async_turn_on()
+        else:
+            await setting.async_turn_off()
+    assert len(checks) == 2
+    assert setting.is_on is bool(target)
+    api.set_device_properties.assert_awaited_once_with("unit", {**before, key: target})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", [None, "unknown", 2, {}])
+async def test_h300_incomplete_read_cannot_use_cached_settings(runtime, missing):
+    _, _, api, _ = runtime
+    before = dict.fromkeys(H300_SETTINGS, 0)
+    _, switches = await setup_h300(runtime, before)
+    reading = before.copy()
+    if missing is None:
+        del reading["AirDryingSwitch"]
+    else:
+        reading["AirDryingSwitch"] = missing
+    api.get_device_properties.return_value = reading
+    with pytest.raises(HomeAssistantError) as failure:
+        await switches[0].async_turn_on()
+    assert failure.value.translation_key == "h300_settings_incomplete"
+    api.set_device_properties.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_h300_unchanged_setting_does_not_rewrite(runtime):
+    _, _, api, _ = runtime
+    _, switches = await setup_h300(runtime, dict.fromkeys(H300_SETTINGS, 1))
+    await switches[0].async_turn_on()
+    api.set_device_properties.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_h300_interleaved_setting_rejected_and_cancel_releases_guard(runtime):
+    _, _, api, coordinator = runtime
+    before = dict.fromkeys(H300_SETTINGS, 0)
+    _, switches = await setup_h300(runtime, before)
+    started = asyncio.Event()
+
+    async def wait_for_device(*args):
+        started.set()
+        await asyncio.Event().wait()
+
+    api.set_device_properties.side_effect = wait_for_device
+    task = asyncio.create_task(switches[0].async_turn_on())
+    await asyncio.wait_for(started.wait(), timeout=2)
+    with pytest.raises(HomeAssistantError) as failure:
+        await switches[1].async_turn_on()
+    assert failure.value.translation_key == "h300_settings_busy"
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not coordinator._h300_settings_busy
+    assert all(s.is_on is False for s in switches)
+    api.set_device_properties.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflict", [True, False])
+async def test_h300_conflict_or_late_confirmation_does_not_retry(runtime, conflict):
+    _, _, api, coordinator = runtime
+    before = dict.fromkeys(H300_SETTINGS, 0)
+    _, switches = await setup_h300(runtime, before)
+    settings = {s.entity_description.key: s for s in switches}
+    after = before.copy()
+    if conflict:
+        after.update(AirDryingSwitch=1, StandbySensorSwitch=1)
+    api.get_device_properties.side_effect = [before, after, after]
+    with patch("custom_components.air352.coordinator.asyncio.sleep", AsyncMock()):
+        with pytest.raises(HomeAssistantError) as failure:
+            await settings["AirDryingSwitch"].async_turn_on()
+    reason = "conflict" if conflict else "unconfirmed"
+    assert failure.value.translation_key == f"h300_settings_{reason}"
+    assert not coordinator._h300_settings_busy
+    assert settings["StandbySensorSwitch"].is_on is conflict
+    assert settings["AirDryingSwitch"].is_on is conflict
+    await coordinator._async_handle_mobile_message(
+        "thing/properties", {"params": {"iotId": "unit", "items": {"AirDryingSwitch": 1}}}
+    )
+    assert settings["AirDryingSwitch"].is_on is True
+    api.set_device_properties.assert_awaited_once_with("unit", {**before, "AirDryingSwitch": 1})
+
+
+@pytest.mark.asyncio
+async def test_h300_settings_preflight_rejects_older_read_than_push(runtime):
+    _, _, api, coordinator = runtime
+    before = dict.fromkeys(H300_SETTINGS, 0)
+    before["AirDryingSwitch"] = {"time": 900, "value": 0}
+    _, switches = await setup_h300(runtime, before)
+    settings = {s.entity_description.key: s for s in switches}
+    await coordinator._async_handle_mobile_message(
+        "thing/properties",
+        {"params": {"iotId": "unit", "items": {
+            "AirDryingSwitch": {"time": 1000, "value": 1}
+        }}},
+    )
+    with pytest.raises(HomeAssistantError) as failure:
+        await settings["StandbySensorSwitch"].async_turn_on()
+    assert failure.value.translation_key == "h300_settings_incomplete"
+    assert settings["AirDryingSwitch"].is_on is True
+    api.set_device_properties.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_h300_settings_guard_is_scoped_to_device(runtime):
+    _, _, api, coordinator = runtime
+    before = dict.fromkeys(H300_SETTINGS, 0)
+    _, switches = await setup_h300(runtime, before)
+    coordinator._h300_settings_busy.add("other")
+    coordinator.devices[0].pop("productKey")
+    coordinator.device_infos["unit"] = {"productKey": H300_PRODUCT_KEY}
+    after = {**before, switches[0].entity_description.key: 1}
+    api.get_device_properties.side_effect = [before, after, after]
+    with patch("custom_components.air352.coordinator.asyncio.sleep", AsyncMock()):
+        await switches[0].async_turn_on()
+    assert coordinator._h300_settings_busy == {"other"}
+    assert api.get_device_properties.await_count == 4
+    assert switches[0].is_on is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["read", "write", "check"])
+async def test_h300_settings_cloud_error_does_not_leave_pending(runtime, phase):
+    _, _, api, coordinator = runtime
+    before = dict.fromkeys(H300_SETTINGS, 0)
+    _, switches = await setup_h300(runtime, before)
+    error = Air352ConnectionError("offline")
+    if phase == "read":
+        api.get_device_properties.side_effect = error
+    elif phase == "write":
+        api.set_device_properties.side_effect = error
+    else:
+        api.get_device_properties.side_effect = [before, error]
+    with patch("custom_components.air352.coordinator.asyncio.sleep", AsyncMock()):
+        with pytest.raises(HomeAssistantError):
+            await switches[0].async_turn_on()
+    assert api.set_device_properties.await_count == int(phase != "read")
+    assert switches[0].is_on is False
+    assert not coordinator._h300_settings_busy
+    assert not coordinator._property_state._pending
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late_change", ["sibling", "target"])
+async def test_h300_first_echo_does_not_hide_late_change(runtime, late_change):
+    _, _, api, _ = runtime
+    before = dict.fromkeys(H300_SETTINGS, 0)
+    _, switches = await setup_h300(runtime, before)
+    settings = {s.entity_description.key: s for s in switches}
+    first = {**before, "AirDryingSwitch": 1}
+    final = before if late_change == "target" else {**first, "StandbySensorSwitch": 1}
+    api.get_device_properties.side_effect = [before, first, final]
+    with patch("custom_components.air352.coordinator.asyncio.sleep", AsyncMock()) as wait:
+        with pytest.raises(HomeAssistantError) as failure:
+            await settings["AirDryingSwitch"].async_turn_on()
+    assert sum(args.args[0] for args in wait.await_args_list) > 20
+    reason = "unconfirmed" if late_change == "target" else "conflict"
+    assert failure.value.translation_key == f"h300_settings_{reason}"
+    assert settings["AirDryingSwitch"].is_on is bool(final["AirDryingSwitch"])
+    assert settings["StandbySensorSwitch"].is_on is bool(final["StandbySensorSwitch"])
+    api.set_device_properties.assert_awaited_once_with("unit", {**before, "AirDryingSwitch": 1})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mask", range(8))
+@pytest.mark.parametrize("key", H300_SETTINGS)
+async def test_h300_preserves_other_settings_if_omitted_fields_reset(runtime, key, mask):
+    """Synthetic device hypothesis: an absent bit in a group is cleared."""
+    _, _, api, _ = runtime
+    device = {k: (mask >> i) & 1 for i, k in enumerate(H300_SETTINGS)}
+    expected = {**device, key: 1 - device[key]}
+    _, switches = await setup_h300(runtime, {**device, "HumidityThresholdOn": 42})
+    settings = {s.entity_description.key: s for s in switches}
+
+    async def apply_group(_, values):
+        device.update({k: values.get(k, 0) for k in H300_SETTINGS})
+
+    async def read_group(_):
+        return {**device, "HumidityThresholdOn": 42}
+
+    api.set_device_properties.side_effect = apply_group
+    api.get_device_properties.side_effect = read_group
+    with patch("custom_components.air352.coordinator.asyncio.sleep", AsyncMock()):
+        if expected[key]:
+            await settings[key].async_turn_on()
+        else:
+            await settings[key].async_turn_off()
+    api.set_device_properties.assert_awaited_once_with("unit", expected)
+    assert device == expected
+    assert all(settings[k].is_on is bool(v) for k, v in expected.items())
+
+
+@pytest.mark.asyncio
+async def test_h300_changed_preflight_requires_a_new_decision(runtime):
+    _, _, api, _ = runtime
+    before = dict.fromkeys(H300_SETTINGS, 0)
+    _, switches = await setup_h300(runtime, before)
+    settings = {s.entity_description.key: s for s in switches}
+    api.get_device_properties.return_value = {**before, "AirDryingSwitch": 1}
+    with pytest.raises(HomeAssistantError) as failure:
+        await settings["StandbySensorSwitch"].async_turn_on()
+    assert failure.value.translation_key == "h300_settings_conflict"
+    assert settings["AirDryingSwitch"].is_on is True
+    api.set_device_properties.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_h300_only_unconfirmed_switch_reverts_after_timeout(runtime):
+    """A late refresh may undo a pending write without changing a confirmed one."""
+    _, _, api, coordinator = runtime
+    _, switches = await setup_h300(
+        runtime, {"ChildLockSwitch": 0, "HumidificationFunction": 0, "SmartModeSwitch": 0}
+    )
+    settings = {s.entity_description.key: s for s in switches}
+    lock = settings["ChildLockSwitch"]
+    humidification = settings["HumidificationFunction"]
+    with patch("custom_components.air352.state.time") as clock:
+        clock.monotonic.return_value = 10
+        clock.time.return_value = 100
+        await lock.async_turn_on()
+        clock.monotonic.return_value = 11
+        clock.time.return_value = 101
+        await humidification.async_turn_on()
+        api.get_device_properties.return_value = {"HumidificationFunction": 1}
+        await coordinator.async_refresh()
+        api.get_device_properties.return_value = {"PM25": 8}
+        clock.monotonic.return_value = 24
+        await coordinator.async_refresh()
+        assert lock.is_on is humidification.is_on is True
+        clock.monotonic.return_value = 32
+        await coordinator.async_refresh()
+        assert lock.is_on is False
+        assert humidification.is_on is True
+        assert settings["SmartModeSwitch"].is_on is False
+    assert api.set_device_properties.await_count == 2
 
 
 @pytest.mark.asyncio

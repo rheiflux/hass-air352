@@ -21,6 +21,7 @@ setattr(ha_update, "DataUpdateCoordinator", object)
 setattr(ha_update, "UpdateFailed", Exception)
 ha_exc = types.ModuleType("homeassistant.exceptions")
 setattr(ha_exc, "ConfigEntryAuthFailed", Exception)
+setattr(ha_exc, "HomeAssistantError", Exception)
 sys.modules["homeassistant"] = ha_pkg
 sys.modules["homeassistant.core"] = ha_core
 sys.modules["homeassistant.helpers"] = types.ModuleType("homeassistant.helpers")

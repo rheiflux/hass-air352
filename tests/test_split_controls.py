@@ -234,7 +234,9 @@ class Z120CompositeSettingsSwitchTests(unittest.IsolatedAsyncioTestCase):
         by_id = {entity._attr_unique_id: entity for entity in entities}
 
         self.assertIn("iot-1_StandbySensorSwitch", by_id)
-        self.assertIn("iot-1_illumination", by_id)
+        self.assertEqual(
+            by_id["iot-1_illumination"]._attr_translation_key, "illumination"
+        )
         self.assertTrue(by_id["iot-1_StandbySensorSwitch"].entity_registry_enabled_default)
         self.assertTrue(by_id["iot-1_illumination"].entity_registry_enabled_default)
         for key in (

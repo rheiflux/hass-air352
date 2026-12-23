@@ -27,6 +27,20 @@
       "reauth_successful": "重新认证成功"
     }
   },
+  "exceptions": {
+    "h300_settings_busy": {
+      "message": "H300 正在核对上次设置，请等待结果后再操作。"
+    },
+    "h300_settings_incomplete": {
+      "message": "未能完整读取传感器常开、智感模式和风干模式，本次未发送指令。"
+    },
+    "h300_settings_conflict": {
+      "message": "检测到另一项设置也发生了变化，请在 App 中核对传感器常开、智感模式和风干模式。"
+    },
+    "h300_settings_unconfirmed": {
+      "message": "尚未及时确认 H300 设置是否生效，请先在 App 中核对，避免重复操作。"
+    }
+  },
   "options": {
     "step": {
       "init": {
@@ -158,6 +172,8 @@
       }
     },
     "switch": {
+      "h300_powerswitch": { "name": "开关" },
+      "h300_illumination": { "name": "灯光" },
       "powerswitch": { "name": "电源" },
       "childlockswitch": { "name": "童锁" },
       "screenswitch": { "name": "屏幕" },
@@ -169,11 +185,11 @@
       "microwavesensor": { "name": "微波传感器" },
       "illumination": { "name": "照明" },
       "airdryingswitch": { "name": "风干模式" },
-      "negativegroupswitch": { "name": "净离子群" },
-      "humidificationfunction": { "name": "加湿功能" }
+      "negativegroupswitch": { "name": "离子群" },
+      "humidificationfunction": { "name": "加湿" }
     },
     "number": {
-      "target_humidity": { "name": "目标湿度" }
+      "target_humidity": { "name": "Skin 模式目标湿度" }
     }
   }
 }

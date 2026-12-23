@@ -197,6 +197,10 @@ class Air352Switch(CoordinatorEntity[Air352Coordinator], SwitchEntity):
         self._attr_translation_key = description.key.lower()
         info = coordinator.device_infos.get(self._iot_id, {})
         self._product_key = device.get("productKey") or info.get("productKey")
+        if self._product_key == H300_PRODUCT_KEY and description.key in (
+            "PowerSwitch", "illumination"
+        ):
+            self._attr_translation_key = f"h300_{description.key.lower()}"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, self._iot_id)},
             "name": device.get("productName", "352 Device"),

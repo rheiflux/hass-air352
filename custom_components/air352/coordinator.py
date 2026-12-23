@@ -5,7 +5,7 @@ from datetime import timedelta
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 
 from .api import Air352ApiClient, Air352AuthError, Air352ConnectionError, Air352ApiError
 from .const import (
@@ -13,13 +13,22 @@ from .const import (
     ACTIVE_PROPERTY_REFRESH_SETTLE_SECONDS,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    H300_PRODUCT_KEY,
     Z120_COMPOSITE_SETTING_THRESHOLDS,
     Z120_PRODUCT_KEY,
 )
 from .mobile_channel import Air352MobileChannel
-from .state import PropertyState
+from .state import COMMAND_CONFIRM_TIMEOUT, PropertyState
 
 _LOGGER = logging.getLogger(__name__)
+
+H300_SETTINGS = frozenset({"SmartModeSwitch", "StandbySensorSwitch", "AirDryingSwitch"})
+
+
+def _settings_error(reason: str) -> HomeAssistantError:
+    return HomeAssistantError(
+        translation_domain=DOMAIN, translation_key=f"h300_settings_{reason}"
+    )
 
 
 class Air352Coordinator(DataUpdateCoordinator):
@@ -43,6 +52,7 @@ class Air352Coordinator(DataUpdateCoordinator):
         self._mobile_channel: Air352MobileChannel | None = None
         self._last_active_refresh: dict[str, float] = {}
         self._monotonic = time.monotonic
+        self._h300_settings_busy: set[str] = set()
 
     async def _async_setup(self) -> None:
         """Let HA's first-refresh wrapper handle retries and authentication."""
@@ -91,7 +101,15 @@ class Air352Coordinator(DataUpdateCoordinator):
         *,
         optimistic_values: dict[str, int] | None = None,
     ) -> None:
-        """Optimistically send a command and hold it until device confirmation."""
+        """Check H300 settings separately from ordinary optimistic commands."""
+        if len(values) == 1 and H300_SETTINGS.intersection(values):
+            device = next((d for d in self.devices if d["iotId"] == iot_id), {})
+            info = self.device_infos.get(iot_id, {})
+            if (device.get("productKey") or info.get("productKey")) == H300_PRODUCT_KEY:
+                key, target = next(iter(values.items()))
+                await self._async_set_h300_setting(iot_id, key, target)
+                return
+
         optimistic = optimistic_values or values
         token = self._property_state.begin_command(iot_id, optimistic)
         self.async_set_updated_data(self._property_state.snapshot())
@@ -102,10 +120,70 @@ class Air352Coordinator(DataUpdateCoordinator):
             self.async_set_updated_data(self._property_state.snapshot())
             raise
 
-        # Only Z120 composite frames carry thresholds; other models write one
-        # property and must not receive the Z120 settings-report command.
+        # Only Z120 composite frames carry thresholds and request a settings report.
         if any(key in Z120_COMPOSITE_SETTING_THRESHOLDS for key in values):
             await self._async_request_z120_settings_report(iot_id)
+
+    async def _async_read_h300_settings(self, iot_id: str) -> dict[str, int] | None:
+        """Require all three values in this read, not cached or optimistic fields."""
+        raw = await self.api.get_device_properties(iot_id)
+        if not isinstance(raw, dict):
+            return None
+        if self._property_state.merge_device(iot_id, raw, source="rest"):
+            self.async_set_updated_data(self._property_state.snapshot())
+        merged = self._property_state.data.get(iot_id, {})
+        result = {}
+        for key in H300_SETTINGS:
+            field = raw.get(key)
+            prop = field if isinstance(field, dict) else {"value": field}
+            # An older REST response might have lost to a newer push.
+            if prop != merged.get(key):
+                return None
+            value = prop.get("value")
+            if isinstance(value, str):
+                value = value.strip()
+            if value not in (0, 1, "0", "1"):
+                return None
+            result[key] = int(value)
+        return result
+
+    async def _async_set_h300_setting(self, iot_id: str, key: str, target: int) -> None:
+        """Trial: preserve the other two switches from a checked device read."""
+        if iot_id in self._h300_settings_busy:
+            raise _settings_error("busy")
+        self._h300_settings_busy.add(iot_id)
+        try:
+            previous = self._property_state.data.get(iot_id, {})
+            baseline = {k: previous.get(k, {}).get("value") for k in H300_SETTINGS}
+            before = await self._async_read_h300_settings(iot_id)
+            if before is None:
+                raise _settings_error("incomplete")
+            if before[key] == target:
+                return
+            others = H300_SETTINGS - {key}
+            for other in others:
+                value = baseline[other]
+                if isinstance(value, str):
+                    value = value.strip()
+                if value not in (before[other], str(before[other])):
+                    raise _settings_error("conflict")
+            # Only these three switches. Never write thresholds or a Z120 query.
+            await self.api.set_device_properties(iot_id, {**before, key: target})
+            # A target can appear before siblings change. Keep the guard
+            # through a second check, beyond the ordinary optimistic timeout.
+            checks = ((False, DEFAULT_SCAN_INTERVAL), (True, COMMAND_CONFIRM_TIMEOUT))
+            for final, delay in checks:
+                await asyncio.sleep(delay)
+                after = await self._async_read_h300_settings(iot_id)
+                if after is None:
+                    continue
+                if any(after[k] != before[k] for k in others):
+                    raise _settings_error("conflict")
+                if final and after[key] == target:
+                    return
+            raise _settings_error("unconfirmed")
+        finally:
+            self._h300_settings_busy.discard(iot_id)
 
     async def _async_request_z120_settings_report(self, iot_id: str) -> None:
         """Request a Z120 settings report after updating composite settings."""

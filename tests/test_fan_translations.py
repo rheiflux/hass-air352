@@ -13,7 +13,7 @@ class SplitControlTranslationTests(unittest.TestCase):
         manifest = json.loads(
             (REPO_ROOT / "custom_components" / "air352" / "manifest.json").read_text()
         )
-        self.assertEqual(manifest["version"], "5.2.1b1")
+        self.assertEqual(manifest["version"], "5.2.1b2")
 
     def test_all_translation_files_define_mode_and_manual_gear_selects(self):
         cases = {
@@ -81,11 +81,13 @@ class SplitControlTranslationTests(unittest.TestCase):
                     "linkagestatus": "Linkage status",
                 },
                 "switch": {
+                    "h300_powerswitch": "Power",
+                    "h300_illumination": "Light",
                     "airdryingswitch": "Air drying",
                     "negativegroupswitch": "Ionizer",
                     "humidificationfunction": "Humidification",
                 },
-                "number": {"target_humidity": "Target humidity"},
+                "number": {"target_humidity": "Skin target humidity"},
                 "airquality_state": {
                     "excellent": "Excellent",
                     "medium": "Medium",
@@ -103,11 +105,13 @@ class SplitControlTranslationTests(unittest.TestCase):
                     "linkagestatus": "Linkage status",
                 },
                 "switch": {
+                    "h300_powerswitch": "Power",
+                    "h300_illumination": "Light",
                     "airdryingswitch": "Air drying",
                     "negativegroupswitch": "Ionizer",
                     "humidificationfunction": "Humidification",
                 },
-                "number": {"target_humidity": "Target humidity"},
+                "number": {"target_humidity": "Skin target humidity"},
                 "airquality_state": {
                     "excellent": "Excellent",
                     "medium": "Medium",
@@ -125,11 +129,18 @@ class SplitControlTranslationTests(unittest.TestCase):
                     "linkagestatus": "联动状态",
                 },
                 "switch": {
+                    "powerswitch": "电源",
+                    "illumination": "照明",
+                    "h300_powerswitch": "开关",
+                    "h300_illumination": "灯光",
+                    "childlockswitch": "童锁",
+                    "smartmodeswitch": "智感模式",
+                    "standbysensorswitch": "传感器常开",
                     "airdryingswitch": "风干模式",
-                    "negativegroupswitch": "净离子群",
-                    "humidificationfunction": "加湿功能",
+                    "negativegroupswitch": "离子群",
+                    "humidificationfunction": "加湿",
                 },
-                "number": {"target_humidity": "目标湿度"},
+                "number": {"target_humidity": "Skin 模式目标湿度"},
                 "airquality_state": {
                     "excellent": "优",
                     "medium": "中",

@@ -217,7 +217,8 @@ class H300RealHomeAssistantContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(gear.entity_registry_enabled_default)
         number = self._by_id(numbers, "targetHumidity")
         self.assertEqual(number.native_min_value, 40)
-        self.assertEqual(number.native_max_value, 70)
+        self.assertEqual(number.native_max_value, 80)
+        self.assertEqual(number.native_step, 1)
         self.assertIsNone(number.native_value)
         self.assertFalse(number.entity_registry_enabled_default)
 
@@ -230,7 +231,7 @@ class H300RealHomeAssistantContractTests(unittest.IsolatedAsyncioTestCase):
         await self._by_id(switches, "AirDryingSwitch").async_turn_off()
         await self._by_id(selects, "WorkMode").async_select_option("sleep")
         await self._by_id(selects, "WindSpeed").async_select_option("gear_3")
-        await self._by_id(numbers, "targetHumidity").async_set_native_value(55)
+        await self._by_id(numbers, "targetHumidity").async_set_native_value(80)
 
         self.assertEqual(
             self.coordinator.api.set_device_properties.await_args_list,
@@ -238,7 +239,7 @@ class H300RealHomeAssistantContractTests(unittest.IsolatedAsyncioTestCase):
                 call("iot-1", {"AirDryingSwitch": 0}),
                 call("iot-1", {"WorkMode": 2}),
                 call("iot-1", {"WindSpeed": 3, "WorkMode": 4}),
-                call("iot-1", {"targetHumidity": 55.0}),
+                call("iot-1", {"targetHumidity": 80.0}),
             ],
         )
         self.assertEqual(

@@ -22,7 +22,7 @@ from .entity import async_set_device_properties
 
 TARGET_HUMIDITY_KEY = "targetHumidity"
 MIN_TARGET_HUMIDITY = 40
-MAX_TARGET_HUMIDITY = 70
+MAX_TARGET_HUMIDITY = 80
 TARGET_HUMIDITY_STEP = 1
 
 
@@ -67,7 +67,7 @@ class Air352TargetHumidityNumber(CoordinatorEntity[Air352Coordinator], NumberEnt
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_mode = NumberMode.SLIDER
     _attr_icon = "mdi:water-percent"
-    # H300 targetHumidity write range is not confirmed on device yet.
+    # The app exposes the Skin setpoint. Direct HA writes still need device testing.
     _attr_entity_registry_enabled_default = False
 
     def __init__(self, coordinator: Air352Coordinator, device: dict) -> None:
@@ -97,16 +97,11 @@ class Air352TargetHumidityNumber(CoordinatorEntity[Air352Coordinator], NumberEnt
         if (
             isinstance(value, bool)
             or not isinstance(value, (int, float))
-            or not math.isfinite(value)
+            or not MIN_TARGET_HUMIDITY <= value <= MAX_TARGET_HUMIDITY
+            or not float(value).is_integer()
         ):
             raise ValueError(f"Unsupported target humidity: {value}")
-        rounded = int(round(value))
-        if (
-            abs(value - rounded) > 1e-6
-            or not MIN_TARGET_HUMIDITY <= rounded <= MAX_TARGET_HUMIDITY
-        ):
-            raise ValueError(f"Unsupported target humidity: {value}")
-        values = {TARGET_HUMIDITY_KEY: float(rounded)}
+        values = {TARGET_HUMIDITY_KEY: float(value)}
         await async_set_device_properties(
             self.coordinator,
             self._iot_id,

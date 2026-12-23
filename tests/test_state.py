@@ -104,6 +104,28 @@ class PropertyStateTests(unittest.TestCase):
         self.assertEqual(self.state.snapshot()["iot-1"]["PowerSwitch"]["time"], 4_900)
         self.assertFalse(self.state._pending)
 
+    def test_humidity_confirmation_accepts_numeric_text_and_keeps_report(self) -> None:
+        key = "targetHumidity"
+        for source, raw in (("push", "80"), ("rest", "80.0")):
+            with self.subTest(source=source):
+                state = PropertyState()
+                state.begin_command(
+                    "iot-1", {key: 80.0}, now_ms=5_000, monotonic_now=10
+                )
+                for value, timestamp in (("80", 900), ("bad", 5100), ("79.5", 5100)):
+                    state.merge_device(
+                        "iot-1", {key: {"value": value, "time": timestamp}},
+                        source=source, monotonic_now=11,
+                    )
+                    self.assertIn(("iot-1", key), state._pending)
+
+                report = {"value": raw, "time": 5_200}
+                state.merge_device(
+                    "iot-1", {key: report}, source=source, monotonic_now=12
+                )
+                self.assertNotIn(("iot-1", key), state._pending)
+                self.assertEqual(state.snapshot()["iot-1"][key], report)
+
     def test_stale_poll_cannot_undo_optimistic_command(self) -> None:
         self.state.begin_command(
             "iot-1",

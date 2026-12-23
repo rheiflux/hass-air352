@@ -167,6 +167,12 @@ class H300SwitchTests(unittest.IsolatedAsyncioTestCase):
             self._entity("NegativegroupSwitch")._attr_translation_key,
             "negativegroupswitch",
         )
+        self.assertEqual(
+            self._entity("PowerSwitch")._attr_translation_key, "h300_powerswitch"
+        )
+        self.assertEqual(
+            self._entity("illumination")._attr_translation_key, "h300_illumination"
+        )
         self.assertFalse(self._entity("illumination").entity_registry_enabled_default)
         for key in ("AirDryingSwitch", "NegativegroupSwitch", "HumidificationFunction"):
             with self.subTest(key=key):
@@ -379,7 +385,7 @@ class H300TargetHumidityNumberTests(unittest.IsolatedAsyncioTestCase):
 
     def test_number_metadata(self) -> None:
         self.assertEqual(self.entity.native_min_value, 40)
-        self.assertEqual(self.entity.native_max_value, 70)
+        self.assertEqual(self.entity.native_max_value, 80)
         self.assertEqual(self.entity.native_step, 1)
         self.assertEqual(self.entity.native_unit_of_measurement, "%")
         self.assertEqual(self.entity.mode, "SLIDER")
@@ -415,8 +421,19 @@ class H300TargetHumidityNumberTests(unittest.IsolatedAsyncioTestCase):
             self.coordinator.data
         )
 
-    async def test_bounds_are_inclusive(self) -> None:
-        for value in (40, 70):
+    def test_skin_target_is_independent_of_current_mode(self) -> None:
+        props = self.coordinator.data["iot-1"]
+        for mode in (1, 2, 3, 4):
+            with self.subTest(mode=mode):
+                props["WorkMode"]["value"] = mode
+                for raw, expected in (("80.0", 80.0), ("0", None), (55, 55.0)):
+                    props["targetHumidity"]["value"] = raw
+                    self.assertEqual(self.entity.native_value, expected)
+                    self.assertTrue(self.entity.available)
+        self.coordinator.api.set_device_properties.assert_not_awaited()
+
+    async def test_skin_target_accepts_every_whole_percent(self) -> None:
+        for value in range(40, 81):
             with self.subTest(value=value):
                 self.coordinator.api.set_device_properties.reset_mock()
                 await self.entity.async_set_native_value(value)
@@ -425,13 +442,29 @@ class H300TargetHumidityNumberTests(unittest.IsolatedAsyncioTestCase):
                 )
 
     async def test_out_of_range_or_fractional_values_are_rejected(self) -> None:
-        for value in (39, 71, 55.5, float("nan")):
+        for value in (
+            0, 39, 39.9999999, 55.5, 70.5, 79.5, 80.0000001, 81,
+            True, "80", float("nan"), float("inf"),
+        ):
             with self.subTest(value=value):
+                self.coordinator.api.set_device_properties.reset_mock()
                 with self.assertRaisesRegex(
                     ValueError, "Unsupported target humidity"
                 ):
                     await self.entity.async_set_native_value(value)
                 self.coordinator.api.set_device_properties.assert_not_awaited()
+
+    async def test_skin_target_does_not_change_power_or_mode(self) -> None:
+        props = self.coordinator.data["iot-1"]
+        props["PowerSwitch"]["value"] = 0
+        props["WorkMode"]["value"] = 3
+        await self.entity.async_set_native_value(80.0)
+        self.coordinator.api.set_device_properties.assert_awaited_once_with(
+            "iot-1", {"targetHumidity": 80.0}
+        )
+        self.assertEqual(props["PowerSwitch"]["value"], 0)
+        self.assertEqual(props["WorkMode"]["value"], 3)
+        self.assertEqual(self.entity.native_value, 80.0)
 
     async def test_cloud_failure_keeps_previous_target(self) -> None:
         self.coordinator.data["iot-1"]["targetHumidity"]["value"] = 50.0
