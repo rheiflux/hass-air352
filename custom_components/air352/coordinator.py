@@ -18,6 +18,7 @@ from .const import (
     Z120_PRODUCT_KEY,
 )
 from .mobile_channel import Air352MobileChannel
+from .report_timing import ReportTiming
 from .state import COMMAND_CONFIRM_TIMEOUT, PropertyState
 
 _LOGGER = logging.getLogger(__name__)
@@ -53,6 +54,7 @@ class Air352Coordinator(DataUpdateCoordinator):
         self._last_active_refresh: dict[str, float] = {}
         self._monotonic = time.monotonic
         self._h300_settings_busy: set[str] = set()
+        self._h300_timing: dict[str, dict[str, ReportTiming]] = {}
 
     async def _async_setup(self) -> None:
         """Let HA's first-refresh wrapper handle retries and authentication."""
@@ -64,10 +66,27 @@ class Air352Coordinator(DataUpdateCoordinator):
             for dev, info in zip(self.devices, infos):
                 if isinstance(info, dict):
                     self.device_infos[dev["iotId"]] = info
+                iot_id = dev["iotId"]
+                details = self.device_infos.get(iot_id, {})
+                if (dev.get("productKey") or details.get("productKey")) == H300_PRODUCT_KEY:
+                    self._h300_timing[iot_id] = {
+                        "rest": ReportTiming(), "push": ReportTiming()
+                    }
         except Air352AuthError as e:
             raise ConfigEntryAuthFailed(str(e)) from e
         except (Air352ConnectionError, Air352ApiError) as e:
             raise UpdateFailed(str(e)) from e
+
+    def h300_report_health(self) -> list[dict]:
+        """Report only source timing and channel readiness, one record per H300."""
+        return [
+            {
+                "channel_bound": bool(self._mobile_channel and self._mobile_channel.connected),
+                "rest": timing["rest"].summary(),
+                "push": timing["push"].summary(),
+            }
+            for timing in self._h300_timing.values()
+        ]
 
     async def async_start_push(self) -> None:
         """Start the same account-bound push channel used by the official App."""
@@ -129,6 +148,8 @@ class Air352Coordinator(DataUpdateCoordinator):
         raw = await self.api.get_device_properties(iot_id)
         if not isinstance(raw, dict):
             return None
+        if iot_id in self._h300_timing:
+            self._h300_timing[iot_id]["rest"].observe(raw)
         if self._property_state.merge_device(iot_id, raw, source="rest"):
             self.async_set_updated_data(self._property_state.snapshot())
         merged = self._property_state.data.get(iot_id, {})
@@ -240,6 +261,8 @@ class Air352Coordinator(DataUpdateCoordinator):
                     self._property_state.mark_unavailable(iot_id)
                     failures += 1
             else:
+                if iot_id in self._h300_timing:
+                    self._h300_timing[iot_id]["rest"].observe(result)
                 self._property_state.merge_device(
                     iot_id,
                     result,
@@ -323,6 +346,8 @@ class Air352Coordinator(DataUpdateCoordinator):
                 and isinstance(items, dict)
                 and any(device.get("iotId") == iot_id for device in self.devices)
             ):
+                if iot_id in self._h300_timing:
+                    self._h300_timing[iot_id]["push"].observe(items)
                 if self._property_state.merge_device(
                     iot_id,
                     items,

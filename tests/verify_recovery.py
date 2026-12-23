@@ -99,6 +99,97 @@ async def setup_h300(runtime, properties):
     return sensors, switches
 
 
+@pytest.mark.asyncio
+async def test_h300_diagnostics_preserve_source_timing_without_values(runtime):
+    from custom_components.air352.diagnostics import async_get_config_entry_diagnostics
+
+    hass, entry, api, coordinator = runtime
+    assert await async_get_config_entry_diagnostics(hass, entry) == {"h300": []}
+    now = 1_800_000_000
+    props = {
+        "PM25": {"time": str((now - 3600) * 1000), "value": "synthetic-value"},
+        "AirDryingSwitch": {"time": now - 7200, "value": 0},
+        "unknown": {"time": now, "value": "not for display"},
+        "SetResearchAll": {"value": "not for display"},
+    }
+    with patch("custom_components.air352.report_timing.time") as clock:
+        clock.time.return_value = now
+        clock.monotonic.return_value = 20
+        await setup_h300(runtime, props)
+        clock.monotonic.return_value = 30
+        clock.time.return_value = now + 10
+        await coordinator.async_refresh()
+        clock.monotonic.return_value = 34
+        clock.time.return_value = now + 14
+        await coordinator._async_handle_mobile_message(
+            "thing/properties",
+            {"params": {"iotId": "unit", "items": {
+                "PM25": {"time": (now + 14) * 1000, "value": 3},
+                "RelativeHumidity": 40,
+            }}},
+        )
+        clock.monotonic.return_value = 35
+        clock.time.return_value = now + 15
+        report = await async_get_config_entry_diagnostics(hass, entry)
+        assert report == {"h300": [{
+            "channel_bound": False,
+            "rest": {
+                "reports": 2, "last_received_seconds_ago": 5,
+                "last_seen_field_age_seconds": {
+                    "pm25": 3615, "drying": 7215, "settings_query": None,
+                },
+            },
+            "push": {
+                "reports": 1, "last_received_seconds_ago": 1,
+                "last_seen_field_age_seconds": {"pm25": 1, "humidity": None},
+            },
+        }]}
+        assert api.get_device_properties.await_count == 2
+        api.set_device_properties.assert_not_awaited()
+        await coordinator.async_refresh()
+        assert coordinator.data["unit"]["PM25"]["value"] == 3
+        assert coordinator.h300_report_health()[0]["rest"]["reports"] == 3
+        api.get_device_properties.side_effect = Air352ConnectionError("offline")
+        await coordinator.async_refresh()
+        assert coordinator.h300_report_health()[0]["rest"]["reports"] == 3
+
+
+@pytest.mark.asyncio
+async def test_h300_diagnostics_exclude_other_models_and_separate_devices(runtime):
+    _, _, api, coordinator = runtime
+    api.get_device_list.return_value = [
+        {"iotId": "first", "productKey": H300_PRODUCT_KEY},
+        {"iotId": "second"},
+        {"iotId": "third", "productKey": "other"},
+    ]
+    api.get_device_info.side_effect = [{}, {"productKey": H300_PRODUCT_KEY}, {}]
+    await start_coordinator(coordinator)
+    with patch.object(coordinator, "_mobile_channel", SimpleNamespace(connected=True)):
+        for name in ("second", "third", "absent"):
+            await coordinator._async_handle_mobile_message(
+                "thing/properties",
+                {"params": {"iotId": name, "items": {"WindValue": 40}}},
+            )
+        records = coordinator.h300_report_health()
+        assert len(records) == 2
+        assert all(row["channel_bound"] for row in records)
+        assert [row["push"]["reports"] for row in records] == [0, 1]
+        assert records[0]["push"]["last_received_seconds_ago"] is None
+        assert records[1]["push"]["last_seen_field_age_seconds"] == {"airflow": None}
+
+
+@pytest.mark.parametrize("invalid", [
+    None, False, "x", "9" * 5000, -1, float("inf"), float("nan"), [], {}, 100,
+])
+def test_h300_missing_time_does_not_invent_freshness(invalid):
+    from custom_components.air352.report_timing import ReportTiming
+
+    timing = ReportTiming()
+    timing.observe({"SmartModeSwitch": {"time": 1_800_000_000}})
+    timing.observe({"SmartModeSwitch": {"time": invalid}})
+    assert timing.summary()["last_seen_field_age_seconds"] == {"smart": None}
+
+
 H300_SETTINGS = ("SmartModeSwitch", "StandbySensorSwitch", "AirDryingSwitch")
 
 

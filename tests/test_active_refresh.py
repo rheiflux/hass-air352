@@ -100,6 +100,7 @@ class ActiveRefreshCoordinatorTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
         coordinator._property_state = PropertyState()
+        coordinator._h300_timing = {}
         coordinator._last_active_refresh = {}
         coordinator._monotonic = Mock(return_value=100.0)
         return coordinator
