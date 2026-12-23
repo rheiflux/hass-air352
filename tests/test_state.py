@@ -22,6 +22,22 @@ class PropertyStateTests(unittest.TestCase):
             }
         }
 
+    def test_string_confirmation_still_checks_target_and_timestamp(self):
+        self.state.begin_command(
+            "iot-1", {"PowerSwitch": 0}, now_ms=5_000, monotonic_now=10
+        )
+        for raw, timestamp in (("1", 5_100), ("0", 900), ("off", 5_100), ("0.0", 5_100)):
+            self.assertFalse(self.state.merge_device(
+                "iot-1", {"PowerSwitch": {"value": raw, "time": timestamp}},
+                source="push", monotonic_now=11,
+            ))
+            self.assertIn(("iot-1", "PowerSwitch"), self.state._pending)
+        self.assertTrue(self.state.merge_device(
+            "iot-1", {"PowerSwitch": {"value": "0", "time": 5_200}},
+            source="rest", monotonic_now=12,
+        ))
+        self.assertFalse(self.state._pending)
+
     def test_failed_device_needs_a_non_stale_report_to_recover(self) -> None:
         self.state.mark_unavailable("iot-1")
         self.assertNotIn("iot-1", self.state.snapshot())

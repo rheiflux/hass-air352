@@ -160,7 +160,13 @@ class PropertyState:
             pending_key = (iot_id, key)
             pending = self._pending.get(pending_key)
             if pending is not None:
-                if incoming_value != pending.target:
+                # Integer commands can be echoed as decimal strings. Keep the
+                # original report, and apply the same freshness checks below.
+                if incoming_value != pending.target and not (
+                    type(pending.target) is int
+                    and isinstance(incoming_value, str)
+                    and incoming_value.strip() == str(pending.target)
+                ):
                     continue
                 if (
                     incoming_time is not None

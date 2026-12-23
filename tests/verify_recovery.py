@@ -124,6 +124,32 @@ async def test_binary_switch_state_is_not_python_truthiness(runtime):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("initial, report", [(0, "1"), (1, " 0 ")])
+async def test_string_switch_report_survives_later_partial_refresh(runtime, initial, report):
+    _, _, api, coordinator = runtime
+    _, switches = await setup_h300(runtime, {"PowerSwitch": initial})
+    power = switches[0]
+    with patch("custom_components.air352.state.time") as clock:
+        clock.monotonic.return_value = 10
+        clock.time.return_value = 100
+        if initial:
+            await power.async_turn_off()
+        else:
+            await power.async_turn_on()
+        clock.monotonic.return_value = 11
+        await coordinator._async_handle_mobile_message(
+            "thing/properties",
+            {"params": {"iotId": "unit", "items": {"PowerSwitch": report}}},
+        )
+        clock.monotonic.return_value = 26
+        api.get_device_properties.return_value = {"PM25": 10}
+        await coordinator.async_refresh()
+    expected = not initial
+    assert power.is_on is expected
+    api.set_device_properties.assert_awaited_once_with("unit", {"PowerSwitch": 1 - initial})
+
+
+@pytest.mark.asyncio
 async def test_h300_gear_does_not_imply_power_on_with_real_coordinator(runtime):
     hass, entry, api, coordinator = runtime
     _, switches = await setup_h300(
