@@ -801,7 +801,7 @@ async def test_h300_gear_does_not_imply_power_on_with_real_coordinator(runtime):
     )
     selects = []
     await select.async_setup_entry(hass, entry, selects.extend)
-    gear = next(e for e in selects if e.translation_key == "manual_gear")
+    gear = next(e for e in selects if e.translation_key == "h300_gear")
     await gear.async_select_option("gear_3")
     api.set_device_properties.assert_awaited_once_with(
         "unit", {"WindSpeed": 3, "WorkMode": 4}
@@ -818,7 +818,7 @@ async def test_h300_partial_gear_confirmation_expires_only_missing_speed(runtime
     )
     selects = []
     await select.async_setup_entry(hass, entry, selects.extend)
-    gear = next(e for e in selects if e.translation_key == "manual_gear")
+    gear = next(e for e in selects if e.translation_key == "h300_gear")
     with patch("custom_components.air352.state.time") as clock:
         clock.monotonic.return_value = 10
         clock.time.return_value = 100

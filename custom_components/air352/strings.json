@@ -47,6 +47,10 @@
   },
   "entity": {
     "sensor": {
+      "h300_currenttemperature": { "name": "Indoor temperature" },
+      "h300_relativehumidity": { "name": "Indoor humidity" },
+      "h300_pm25": { "name": "Indoor PM2.5" },
+      "h300_windvalue": { "name": "Air flow" },
       "pm25": { "name": "PM2.5" },
       "pm10": { "name": "PM10" },
       "airqualitygrade": {
@@ -153,6 +157,16 @@
           "air_drying": "Air drying"
         }
       },
+      "h300_gear": {
+        "name": "Level",
+        "state": {
+          "gear_1": "Level 1",
+          "gear_2": "Level 2",
+          "gear_3": "Level 3",
+          "gear_4": "Level 4",
+          "gear_5": "Level 5"
+        }
+      },
       "manual_gear": {
         "name": "Manual level",
         "state": {
@@ -183,7 +197,7 @@
       "humidificationfunction": { "name": "Humidification" }
     },
     "number": {
-      "target_humidity": { "name": "Skin target humidity" }
+      "target_humidity": { "name": "Target humidity" }
     }
   }
 }
